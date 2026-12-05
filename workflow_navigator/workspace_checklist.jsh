@@ -1,12 +1,9 @@
 /* A pinned checklist uses a native PixInsight image window and needs no live script. */
 var WN_PIN_PROPERTY = "WorkflowNavigator:Checklist";
 
-function wnChecklistPayload( group, workflow )
+function wnChecklistPayload( channels, workflow )
 {
-   return { key:wnProgressKey( group, workflow ), title:workflow.family,
-      previousKeys:(group.legacyKeys || []).map( function( key ){ return wnProgressKey( { key:key }, workflow ); } ),
-      target:group.placeholder ? "" : group.catalogName || group.target,
-      combo:group.placeholder ? "" : workflow.combo,
+   return { key:wnProgressKey( channels, workflow ), title:workflow.family, channels:channels,
       stages:workflow.steps.map( function( step )
       { return { id:step.id, title:step.title, detail:step.detail }; } ) };
 }
@@ -81,7 +78,7 @@ function wnRenderPin( pin, progress )
       graphics.drawText( 14, font.height + 5, wnPinTextLines( titleFont, pin.title || "Checklist", width - 28 )[0] );
       graphics.font = font;
       graphics.pen = new Pen( 0xFFB6CADE );
-      var context = [pin.target, pin.combo].filter( Boolean ).join( "  ·  " );
+      var context = pin.channels.join( "  " );
       graphics.drawText( 14, 2*font.height + 7, wnPinTextLines( font, context || "Workspace checklist", width - 28 )[0] );
       graphics.drawText( 14, 3*font.height + 9, done + " / " + pin.stages.length + " complete" );
       graphics.drawText( 14, 4*font.height + 11, "Edit with the checklist icon or Workflow Navigator." );
@@ -116,17 +113,18 @@ function wnShowPin( pin, progress, reveal )
 {
    var previous = wnPinWindow( pin.key );
    if ( !previous && !reveal ) return null;
-   var snapshot = Object.assign( {}, pin, { checkedStages:pin.stages.filter( function( stage )
+   var checkedStages = pin.stages.filter( function( stage )
    {
       return wnStepChecked( progress, stage.id );
-   } ).map( function( stage ){ return stage.id; } ) } );
-   var data = JSON.stringify( snapshot );
+   } ).map( function( stage ){ return stage.id; } );
+   var data = JSON.stringify( { key:pin.key, title:pin.title, channels:pin.channels,
+      stages:pin.stages, checkedStages:checkedStages } );
    if ( previous && !reveal && JSON.stringify( wnReadPin( previous ) ) == data ) return previous;
    var bitmap = wnRenderPin( pin, progress );
    var window = previous;
    if ( !window || window.mainView.image.width != bitmap.width || window.mainView.image.height != bitmap.height )
    {
-      var id = "Checklist_" + (wnCanonical( pin.target || pin.title ).slice( 0, 35 ) || "Workspace");
+      var id = "Checklist_" + (wnCanonical( pin.title ).slice( 0, 35 ) || "Workspace");
       window = new ImageWindow( bitmap.width, bitmap.height, 3, 8, false, true, id );
    }
 
@@ -193,8 +191,10 @@ function WNPinnedChecklistDialog( pin, progress )
    this.windowTitle = "Checklist";
    this.pin = pin;
    this.progress = progress;
+   this.changed = false;
+   this.showPin = false;
    this.titleLabel = new Label( this );
-   this.titleLabel.text = wnShort( [pin.target, pin.combo].filter( Boolean ).join( "  ·  " ) || pin.title, 54 );
+   this.titleLabel.text = wnShort( pin.channels.join( "  " ) || pin.title, 54 );
    this.count = new Label( this );
 
    this.items = new TreeBox( this );
@@ -270,6 +270,11 @@ WNPinnedChecklistDialog.prototype.updateStatus = function()
 function wnEditPin( pin )
 {
    var progress = wnLoadProgress( pin.key, "previousKeys" in pin ? pin.previousKeys : [] );
+   // Older pins keep their saved progress key when reopened from an existing shortcut.
+   var channels = "channels" in pin && Array.isArray( pin.channels ) ? pin.channels :
+      ("combo" in pin ? wnExtractChannels( pin.combo ) : []);
+   pin = { key:pin.key, title:pin.title, channels:channels, stages:pin.stages.filter( function( step )
+   { return !wnIsStackInspection( step ); } ) };
    wnSyncProgress( pin, progress );
    wnShowPin( pin, progress, false );
    var dialog = new WNPinnedChecklistDialog( pin, progress );

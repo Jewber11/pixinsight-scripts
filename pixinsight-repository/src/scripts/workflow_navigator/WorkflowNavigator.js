@@ -2,25 +2,28 @@
 #include <pjsr/DataType.jsh>
 #include <pjsr/UndoFlag.jsh>
 #include "guide_data.jsh"
-#include "astrometry.jsh"
 #include "custom_workflows.jsh"
 #include "workspace_checklist.jsh"
 #include "process_history.jsh"
 
 #feature-id    Sam's Scripts > Workflow Navigator
-#feature-info  Compact processing checklists with stack detection, manual workflow selection, and native workspace pins.
+#feature-info  Compact processing checklists with workspace channel detection, manual workflow selection, and native workspace pins.
 
 /* Workflow Navigator: guidance and tracking only; it never processes images. */
 var WN_KEY = "WorkflowNavigator/v1/";
 var WN_EXT = /\.(xisf|fits?|fts|tiff?)$/i;
-var WN_STACK = /(^|[_ .-])(masterlight|master_light|integration|integrated|stack|stacked|drizzle|drizzled)([_ .-]|$)/i;
-var WN_IGNORE = /(^|[_ .-])(bias|dark|flat|calibration|rejection|weight|mask|preview|stars|starless)([_ .-]|$)/i;
-var WN_GALAXIES = /^(m31|m33|m51|m63|m64|m65|m66|m74|m81|m82|m83|m87|m101|m104|m106|m109|m110|ngc224|ngc598|ngc3031|ngc3034|ngc5194|ngc5457|andromeda|pinwheel|whirlpool|triangulum|bodes|cigar|sombrero|blackeye|sunflower)$/i;
-var WN_SNR = /^(veil|cygnusloop|simeis147|sh2-240|sh2240|ic443|jellyfish|v830|snr)$/i;
-var WN_DUST = /^(ifn|cirrus|dust|darknebula|reflection|m78|pleiades|m45|iris|ngc7023|witchhead|barnard|molecularcloud)$/i;
-var WN_EMISSION = /^(nebula|emission|rosette|heart|soul|northamerica|pelican|eagle|lagoon|trifid|orion|m42|m8|m16|m17|m20|ngc7000|ic1805|ic1848|sh2|sh2-)/i;
+var WN_AUXILIARY = /(^|[_ .-])(?:mask|preview|rejection|weights?|stars)(?=$|[_ .-])/i;
+var WN_CALIBRATION_MASTER = /(?:^|[_ .-])master[_. -]?(?:bias|dark|flat)(?=$|[_ .-])/i;
 var WN_CHANNELS = ["L", "R", "G", "B", "Ha", "OIII", "SII", "RGB", "OSC", "Dual"];
-var WN_TYPES = ["Auto", "Galaxy", "Emission", "SNR", "Dust", "Planetary nebula", "Star cluster", "Star", "Other", "Unknown"];
+var WN_FILTER_ALIASES = {
+   L:"L", LUM:"L", LUMINANCE:"L", LUMA:"L",
+   R:"R", RED:"R", G:"G", GREEN:"G", B:"B", BLUE:"B",
+   HA:"Ha", HALPHA:"Ha", OIII:"OIII", O3:"OIII", OXYGEN:"OIII", OXYGENIII:"OIII",
+   SII:"SII", S2:"SII", SULFUR:"SII", SULPHUR:"SII", SULFURII:"SII", SULPHURII:"SII",
+   RGB:"RGB", OSC:"OSC", COLOR:"OSC", COLOUR:"OSC",
+   ONESHOTCOLOR:"OSC", ONECOLOR:"OSC",
+   DUALBAND:"Dual", DUONARROWBAND:"Dual", DUO:"Dual", DB:"Dual", LEXTREME:"Dual", LENHANCE:"Dual"
+};
 var WN_ROUTES = [
    ["auto", "Auto (recommended)"], ["galaxy", "Galaxy"], ["dust", "IFN / Dust / Reflection"],
    ["sho", "SHO Emission Nebula"], ["hoo", "HOO / Supernova Remnant"], ["broadband", "Broadband / OSC"]
@@ -40,204 +43,117 @@ function wnBase( path )
 {
    return String( path ).replace( /\\/g, "/" ).split( "/" ).pop().replace( WN_EXT, "" );
 }
-function wnTokens( name )
-{
-   return wnBase( name ).split( /[^A-Za-z0-9]+/ ).filter( function( x ){ return x.length > 0; } );
-}
-function wnChannel( token )
-{
-   var t = token.toUpperCase();
-   if ( t == "L" || t == "LUM" || t == "LUMINANCE" ) return "L";
-   if ( t == "R" || t == "RED" ) return "R";
-   if ( t == "G" || t == "GREEN" ) return "G";
-   if ( t == "B" || t == "BLUE" ) return "B";
-   if ( t == "HA" || t == "HALPHA" || t == "HΑ" ) return "Ha";
-   if ( t == "OIII" || t == "O3" || t == "OXYGEN" ) return "OIII";
-   if ( t == "SII" || t == "S2" || t == "SULFUR" || t == "SULPHUR" ) return "SII";
-   if ( t == "RGB" ) return "RGB";
-   if ( t == "OSC" || t == "COLOR" || t == "COLOUR" ) return "OSC";
-   if ( t == "DUALBAND" || t == "DUONARROWBAND" || t == "DUO" || t == "DB" || t == "LEXTREME" || t == "LENHANCE" ) return "Dual";
-   return "";
-}
-function wnExtractChannels( name )
-{
-   var tokens = wnTokens( name ), found = {}, i, j, c, t;
-   var dualFilterName = /(?:^|[_ .-])L[-_ ]?(?:EXTREME|ENHANCE)(?:[_ .-]|$)/i.test( name );
-   for ( i = 0; i < tokens.length; ++i )
-   {
-      t = tokens[i].toUpperCase();
-      if ( t == "H" && i + 1 < tokens.length && /^ALPHA$/i.test( tokens[i+1] ) ) found.Ha = true;
-      if ( t == "O" && i + 1 < tokens.length && /^III$/i.test( tokens[i+1] ) ) found.OIII = true;
-      if ( t == "S" && i + 1 < tokens.length && /^II$/i.test( tokens[i+1] ) ) found.SII = true;
-      if ( t == "ONESHOTCOLOR" || t == "ONECOLOR" ) found.OSC = true;
-      if ( dualFilterName && t == "L" && i + 1 < tokens.length && /^(EXTREME|ENHANCE)$/i.test( tokens[i+1] ) ) continue;
-      c = wnChannel( t );
-      if ( c ) found[c] = true;
-      if ( t == "LRGB" ) { found.L = true; found.RGB = true; }
-      if ( t == "SHO" || t == "HOS" ) { found.SII = true; found.Ha = true; found.OIII = true; }
-      if ( t == "HOO" ) { found.Ha = true; found.OIII = true; }
-      if ( t == "HSO" ) { found.Ha = true; found.SII = true; found.OIII = true; }
-      // Composite file labels such as HaOIIILRGB, HaLRGB, HaRGB, OSCDualBand.
-      if ( /^(HA|HALPHA)(OIII|O3)?(LRGB|RGB)$/.test( t ) )
-      {
-         found.Ha = true;
-         if ( t.indexOf( "OIII" ) >= 0 || t.indexOf( "O3" ) >= 0 ) found.OIII = true;
-         if ( t.indexOf( "LRGB" ) >= 0 ) found.L = true;
-         found.RGB = true;
-      }
-      if ( /^(OSC|RGB)(DUALBAND|DUO|DB)$/.test( t ) ) { found.OSC = true; found.Dual = true; }
-   }
-   if ( dualFilterName ) found.Dual = true;
-   if ( found.Dual ) { found.Ha = true; found.OIII = true; }
-   var result = [];
-   for ( j = 0; j < WN_CHANNELS.length; ++j ) if ( found[WN_CHANNELS[j]] ) result.push( WN_CHANNELS[j] );
-   return result;
-}
-function wnTarget( name, legacy )
-{
-   var clean = wnBase( name )
-      .replace( /(?:^|[ _.-])(?:exposure(?:time)?|exp)[ _=-]*\d+(?:[.,]\d+)?(?:ms|s(?:ec)?|m(?:in)?|h(?:r)?)?(?=$|[ _.-])/gi, "_" )
-      .replace( /(?:^|[ _.-])\d+(?:[.,]\d+)?\s*(?:ms|sec(?:onds?)?|s|min(?:utes?)?|m|hrs?|h)(?=$|[ _.-])/gi, "_" )
-      .replace( /(?:^|[ _.-])(?:bin(?:ning)?[ _=-]*\d+(?:[x×]\d+)?|\d+[x×]\d+(?:px)?|\d+frames?|[0-9]{4}-[0-9]{2}-[0-9]{2})(?=$|[ _.-])/gi, "_" )
-      .replace( /(?:^|[ _.-])(?:gain|offset|temp|width|height|subs)[ _=-]*-?\d+(?:[.,]\d+)?(?:px|c)?(?=$|[ _.-])/gi, "_" );
-   if ( !legacy )
-      clean = clean.replace( /(?:^|_)FILTER-[^_]+(?=_|$)/gi, "_" );
-   var tokens = wnTokens( clean ), parts = [], i, t, u;
-   for ( i = 0; i < tokens.length; ++i )
-   {
-      t = tokens[i]; u = t.toUpperCase();
-      if ( !legacy && /^(MONO|MONOCHROME|AUTOCROP|AUTOCROPPED|NOFILTER|CFA|OBJECT|CLONE\d*)$/i.test( t ) ) continue;
-      if ( wnChannel( t ) || /^(H|ALPHA|O|III|S|II|LRGB|SHO|HOO|HSO|HOS|ONESHOTCOLOR|ONECOLOR|MASTER|MASTERLIGHT|LIGHT|FILTER|INTEGRATION|INTEGRATED|STACK|STACKED|DRIZZLE|DRIZZLED|CROP|GRAD|BXT|NXT|SXT|SPCC|LINEAR|FINAL|CAL|REGISTERED|REGISTER|REJECTION|WEIGHT|STARS|STARLESS|DUALBAND|DUO|DB|EXTREME|ENHANCE|RAW|EDIT|EDITED|PROCESS|PROCESSED|V[0-9]+)$/i.test( t ) ) continue;
-      if ( /^(HA|HALPHA)(OIII|O3)?(LRGB|RGB)$/.test( u ) || /^(OSC|RGB)(DUALBAND|DUO|DB)$/.test( u ) ) continue;
-      if ( /^[0-9]+(S|SEC|M|MIN|H|HR|X)$/i.test( t ) || /^\d{6,}$/.test( t ) || /^(19|20)\d{2}$/.test( t ) && (i == 0 || !/^(NGC|IC|M|SH2)$/i.test( tokens[i-1] )) ) continue;
-      parts.push( t );
-   }
-   return parts.join( " " ) || (legacy ? "Untitled target" : "");
-}
 function wnCanonical( s ) { return s.toLowerCase().replace( /[^a-z0-9]/g, "" ); }
-function wnTargetKey( s )
+function wnChannelMap( channels )
 {
-   var key = wnCanonical( s );
-   if ( key == "m31" || key == "ngc224" || key == "andromeda" || key == "andromedagalaxy" ) return "m31";
-   if ( key == "m33" || key == "ngc598" || key == "triangulum" || key == "triangulumgalaxy" ) return "m33";
-   if ( key == "m51" || key == "ngc5194" || key == "whirlpool" || key == "whirlpoolgalaxy" ) return "m51";
-   return key;
-}
-function wnGroupKey( target, path )
-{
-   var folder = path.replace( /\\/g, "/" ).replace( /[^/]*$/, "" );
-   return wnTargetKey( target ) || "unnamed/" + folder;
-}
-function wnLegacyGroupKey( name, path )
-{
-   var target = wnTarget( name, true );
-   return wnTargetKey( target ) + (target == "Untitled target" ? "/" + (path || name) : "");
-}
-function wnImageTarget( window, name )
-{
-   var target = wnTarget( name );
-   return target || (window ? wnTarget( wnObjectKeyword( window ) ) : "");
-}
-function wnType( target, channels )
-{
-   var joined = wnCanonical( target ), tokens = wnTokens( target ), i;
-   for ( i = 0; i < tokens.length; ++i )
-   {
-      if ( WN_SNR.test( tokens[i] ) ) return "SNR";
-      if ( WN_DUST.test( tokens[i] ) ) return "Dust";
-      if ( WN_GALAXIES.test( tokens[i] ) || /galax(y|ies)/i.test( tokens[i] ) ) return "Galaxy";
-      if ( WN_EMISSION.test( tokens[i] ) ) return "Emission";
-   }
-   if ( WN_SNR.test( joined ) || /veil|cygnusloop|supernovaremnant|simeis147/i.test( joined ) ) return "SNR";
-   if ( WN_DUST.test( joined ) ) return "Dust";
-   if ( WN_GALAXIES.test( joined ) || /galaxy|andromeda/i.test( joined ) ) return "Galaxy";
-   if ( WN_EMISSION.test( joined ) ) return "Emission";
-   if ( channels.indexOf( "SII" ) >= 0 && channels.indexOf( "Ha" ) >= 0 ) return "Emission";
-   if ( channels.indexOf( "Ha" ) >= 0 && channels.indexOf( "OIII" ) >= 0 ) return "Emission";
-   return "Unknown";
-}
-function wnIsStack( name )
-{
-   return WN_EXT.test( name ) && WN_STACK.test( name ) && !WN_IGNORE.test( name );
-}
-function wnScanDirectory( dir, depth, out )
-{
-   if ( !dir || depth > 4 || !File.directoryExists( dir ) ) return;
-   var f = new FileFind;
-   if ( !f.begin( dir + "/*" ) ) return;
-   do
-   {
-      var name = f.name;
-      if ( name == "." || name == ".." ) continue;
-      var path = dir.replace( /\/$/, "" ) + "/" + name;
-      if ( f.isDirectory )
-      {
-         if ( !/^(calibrated|registered|raw|lights|darks|flats|bias|logs|cache)$/i.test( name ) )
-            wnScanDirectory( path, depth + 1, out );
-      }
-      else if ( wnIsStack( name ) || depth == 0 && WN_EXT.test( name ) && !WN_IGNORE.test( name ) && wnExtractChannels( name ).length > 0 )
-         out.push( { name:name, path:path, source:"file", window:null } );
-   } while ( f.next() );
-   f.end();
-}
-function wnScanOpen( out )
-{
-   var windows = ImageWindow.windows;
-   for ( var i = 0; i < windows.length; ++i )
-   {
-      var w = windows[i];
-      if ( !w || w.isNull || !w.mainView || w.mainView.isNull || wnReadPin( w ) ) continue;
-      var path = w.filePath || "", name = path ? wnBase( path ) : w.mainView.id;
-      if ( !name || WN_IGNORE.test( name ) ) continue;
-      var channels = wnExtractChannels( name );
-      if ( channels.length == 0 && w.mainView.image.isColor ) channels = ["OSC"];
-      if ( channels.length == 0 && !w.hasAstrometricSolution && !wnIsStack( path ) ) continue;
-      out.push( { name:name, path:path, source:"open", channels:channels, window:w } );
-   }
-}
-function wnCollect( directory )
-{
-   var files = [], groups = Object.create( null ), seen = Object.create( null ), i, f, target, key, ch, j;
-   wnScanOpen( files );
-   wnScanDirectory( directory, 0, files );
-   for ( i = 0; i < files.length; ++i )
-   {
-      f = files[i];
-      if ( f.path && seen[f.path] ) continue;
-      if ( f.path ) seen[f.path] = true;
-      ch = f.channels || wnExtractChannels( f.name );
-      target = wnImageTarget( f.window, f.name );
-      key = wnGroupKey( target, f.path );
-      if ( !groups[key] ) groups[key] = { target:target, key:key, channels:{}, files:[], legacyKeys:[] };
-      var group = groups[key], legacyKey = wnLegacyGroupKey( f.name, f.path );
-      group.files.push( f );
-      if ( legacyKey != key && (target || legacyKey.indexOf( "untitledtarget/" ) == 0) &&
-           group.legacyKeys.indexOf( legacyKey ) < 0 )
-         group.legacyKeys.push( legacyKey );
-      for ( j = 0; j < ch.length; ++j ) group.channels[ch[j]] = true;
-   }
-   var result = [];
-   for ( key in groups )
-   {
-      groups[key].type = wnType( groups[key].target, wnChannelList( groups[key].channels ) );
-      result.push( groups[key] );
-   }
-   result.sort( function( a, b )
-   {
-      return a.target.toLowerCase().localeCompare( b.target.toLowerCase() ) || a.key.localeCompare( b.key );
-   } );
-   return result;
+   var map = {};
+   for ( var i = 0; i < WN_CHANNELS.length; ++i )
+      map[WN_CHANNELS[i]] = channels.indexOf( WN_CHANNELS[i] ) >= 0;
+   return map;
 }
 function wnChannelList( map )
 {
-   var a = [];
-   for ( var i = 0; i < WN_CHANNELS.length; ++i ) if ( map[WN_CHANNELS[i]] ) a.push( WN_CHANNELS[i] );
-   return a;
+   return WN_CHANNELS.filter( function( channel ){ return map[channel]; } );
 }
-function wnHasColor( c ) { return !!(c.RGB || c.OSC || (c.R && c.G && c.B)); }
+function wnHasColor( c ) { return c.RGB || c.OSC || c.R && c.G && c.B; }
+
+function wnExtractChannels( name )
+{
+   var normalized = String( name ).toUpperCase()
+      .replace( /H[ _-]*[\u03B1\u0391]/g, "HA" )
+      .replace( /(^|[^A-Z0-9])H[ _-]+ALPHA(?=$|[^A-Z])/g, "$1HALPHA" )
+      .replace( /(^|[^A-Z0-9])O[ _\[\]-]+(III|3)(?=$|[^A-Z])/g, "$1O$2" )
+      .replace( /(^|[^A-Z0-9])S[ _\[\]-]+(II|2)(?=$|[^A-Z])/g, "$1S$2" )
+      .replace( /(^|[^A-Z0-9])L[ _-]+(EXTREME|ENHANCE)(?=$|[^A-Z])/g, "$1L$2" )
+      .replace( /(^|[^A-Z0-9])DUAL[ _-]+BAND(?=$|[^A-Z])/g, "$1DUALBAND" );
+   var tokens = normalized.split( /[^A-Z0-9]+/ ), found = wnChannelMap( [] );
+   for ( var i = 0; i < tokens.length; ++i )
+   {
+      var token = tokens[i];
+      var alias = token.replace( /^(HALPHA|HA)656(?:NM)?$/, "$1" )
+         .replace( /^(OIII)(?:500|501)(?:NM)?$/, "$1" )
+         .replace( /^(SII)(?:672|673)(?:NM)?$/, "$1" );
+      if ( Object.prototype.hasOwnProperty.call( WN_FILTER_ALIASES, alias ) )
+         found[WN_FILTER_ALIASES[alias]] = true;
+      if ( token == "LRGB" ) { found.L = true; found.RGB = true; }
+      if ( /^(SHO|HOS|HSO|HOO)$/.test( token ) )
+      {
+         found.Ha = found.OIII = true;
+         if ( token != "HOO" ) found.SII = true;
+      }
+      if ( /^(HA|HALPHA)(OIII|O3)?(LRGB|RGB)$/.test( token ) )
+      {
+         found.Ha = found.RGB = true;
+         if ( /OIII|O3/.test( token ) ) found.OIII = true;
+         if ( /LRGB$/.test( token ) ) found.L = true;
+      }
+      if ( /^(OSC|RGB)(DUALBAND|DUO|DB)$/.test( token ) ) found.OSC = found.Dual = true;
+   }
+   return wnChannelList( found );
+}
+
+function wnFilterChannels( window )
+{
+   var keywords = window.keywords;
+   for ( var i = 0; keywords && i < keywords.length; ++i )
+      if ( keywords[i].name.trim().toUpperCase() == "FILTER" )
+      {
+         var channels = wnExtractChannels( keywords[i].value );
+         if ( channels.length ) return channels;
+      }
+   var filter = window.mainView.propertyValue( "Instrument:Filter:Name" );
+   return filter ? wnExtractChannels( filter ) : [];
+}
+
+function wnImageChannels( window )
+{
+   var view = window.mainView, name = view.id, file = wnBase( window.filePath || "" );
+   if ( WN_AUXILIARY.test( name ) || WN_AUXILIARY.test( file ) ||
+        WN_CALIBRATION_MASTER.test( name ) || WN_CALIBRATION_MASTER.test( file ) ) return [];
+   var fromView = wnExtractChannels( name ), fromFile = wnExtractChannels( file );
+   var filter = wnFilterChannels( window );
+   if ( filter.length == 1 && filter[0] == "Dual" ) return filter;
+   // A combined color image can retain the FILTER tag of one source master.
+   if ( view.image.isColor )
+   {
+      if ( wnHasColor( wnChannelMap( fromView ) ) ) return fromView;
+      if ( wnHasColor( wnChannelMap( fromFile ) ) ) return fromFile;
+   }
+   if ( filter.length ) return filter;
+   if ( fromView.length ) return fromView;
+   if ( fromFile.length ) return fromFile;
+   return view.image.isColor ? ["OSC"] : [];
+}
+
+function wnWorkspaceImages()
+{
+   var windows = typeof ImageWindow.openWindows != "undefined" ? ImageWindow.openWindows : ImageWindow.windows;
+   return windows.filter( function( window )
+   {
+      return window && !window.isNull && !window.mainView.isNull && !wnReadPin( window );
+   } );
+}
+
+function wnCollectChannels()
+{
+   var found = wnChannelMap( [] );
+   var windows = wnWorkspaceImages();
+   for ( var i = 0; i < windows.length; ++i )
+   {
+      var channels = wnImageChannels( windows[i] );
+      for ( var j = 0; j < channels.length; ++j )
+         found[channels[j]] = true;
+   }
+   return wnChannelList( found );
+}
+
+function wnChannelKey( channels )
+{
+   return "channels/" + (channels.join( "+" ) || "none");
+}
 function wnCombination( c )
 {
-   var color = wnHasColor( c ), prefix = c.OSC ? "OSC" : c.RGB && !(c.R && c.G && c.B) ? "RGB" : "RGB";
+   var color = wnHasColor( c );
    if ( c.OSC && c.Dual ) return "OSC + dual band";
    if ( c.Dual && !color ) return "Dual-band HOO";
    if ( color && c.SII && c.Ha && c.OIII ) return "SHO + RGB stars";
@@ -248,7 +164,7 @@ function wnCombination( c )
       if ( c.L ) return "LRGB";
       if ( c.Ha && c.OIII ) return "HaOIIIRGB";
       if ( c.Ha ) return c.OSC ? "OSC + Ha" : "HaRGB";
-      return prefix;
+      return c.OSC ? "OSC" : "RGB";
    }
    if ( c.SII && c.Ha && c.OIII ) return "SHO";
    if ( c.Ha && c.OIII ) return "HOO";
@@ -262,8 +178,14 @@ function wnStep( id, title, detail, lane )
 function wnGuide( key )
 {
    var source = WN_GUIDES[key], rows = [];
-   for ( var i = 0; i < source.length; ++i ) rows.push( wnStep( source[i].id, source[i].title, source[i].detail ) );
+   for ( var i = 0; i < source.length; ++i )
+      if ( !wnIsStackInspection( source[i] ) )
+         rows.push( wnStep( source[i].id, source[i].title, source[i].detail ) );
    return rows;
+}
+function wnIsStackInspection( step )
+{
+   return /^(color-1|incomplete-1|(galaxy|dust|sho|hoo)-2)$/.test( step.id );
 }
 function wnDrop( rows, ids )
 {
@@ -277,7 +199,6 @@ function wnInsertAfter( rows, id, added )
 function wnColorSteps( kind, c )
 {
    var rows = [
-      wnStep( "color-1", "Inspect stacked masters", "Open each stack with STF. Check registration, gradients, halos, clipping, walking noise and integration artifacts. Keep the data linear." ),
       wnStep( "color-2", "Crop and align consistently", "Use one DynamicCrop instance for every master. Verify that all channels remain registered." ),
       wnStep( "color-3", "Build linear RGB", c.OSC ? "Use the debayered, integrated OSC color stack as the broadband base. Keep any L and narrowband masters separate." : "Use ChannelCombination in RGB mode for R, G and B, or use the existing integrated RGB stack. Keep any L and narrowband masters separate." ),
       wnStep( "color-4", "Solve and correct gradients", "Run ImageSolver and flux calibration if using MGC. Inspect the gradient model; do not subtract real faint signal. Use GradientCorrection or conservative DBE when appropriate." ),
@@ -294,17 +215,13 @@ function wnColorSteps( kind, c )
    ];
    if ( kind == "Galaxy" )
    {
-      rows[9].detail += " Protect the galaxy nucleus and build a separate outer-halo mask.";
-      rows[10].detail += " Blend deep outer arms and halo back into the base image without changing the core.";
+      rows[8].detail += " Protect the galaxy nucleus and build a separate outer-halo mask.";
+      rows[9].detail += " Blend deep outer arms and halo back into the base image without changing the core.";
    }
    if ( kind == "Dust" )
    {
-      rows[3].detail += " For IFN or reflection fields, use very conservative MGC scales and reject any model containing dust.";
-      rows[7].detail += " Keep low-frequency denoising particularly weak so cirrus is retained.";
-   }
-   if ( kind == "SNR" || kind == "Emission" )
-   {
-      rows[9].detail += " Make a confidence mask for faint coherent emission and protect bright filaments.";
+      rows[2].detail += " For IFN or reflection fields, use very conservative MGC scales and reject any model containing dust.";
+      rows[6].detail += " Keep low-frequency denoising particularly weak so cirrus is retained.";
    }
    return rows;
 }
@@ -369,13 +286,15 @@ function wnAddBroadbandBranches( rows, c, guide )
          ". Leave a* and b* unchecked to retain that image's chrominance. To reduce the luminance contribution, use PixelMath to blend the stretched L with the extracted RGB L* before replacement. Inspect faint color and clipped highlights." ) );
    return rows;
 }
-function wnBuildWorkflow( group, objectType, route )
+function wnBuildWorkflow( channels, route )
 {
-   var c = group.channels;
-   var kind = objectType == "Auto" ? group.catalogKind || group.type : objectType;
-   var color = wnHasColor( c ), emission = kind == "Emission" || kind == "Planetary nebula", rows, family, missing = "";
-   var manual = route && route != "auto";
-   if ( route == "galaxy" || !manual && kind == "Galaxy" && c.L && color )
+   var c = wnChannelMap( channels ), color = wnHasColor( c ), rows, family, missing = "";
+   var combo = wnCombination( c );
+   if ( !route || route == "auto" )
+      route = c.Ha && c.OIII && c.SII ? "sho" : color ? "broadband" :
+         c.Dual || c.Ha && c.OIII ? "hoo" : "";
+   if ( c.Dual ) c.Ha = c.OIII = true;
+   if ( route == "galaxy" )
    {
       rows = color && !c.L ? wnColorSteps( "Galaxy", c ) : wnGuide( "galaxy" );
       family = color && !c.L ? "Galaxy / broadband" : "Galaxy / LRGB";
@@ -388,7 +307,7 @@ function wnBuildWorkflow( group, objectType, route )
          }
       rows = wnAddBroadbandBranches( rows, c, family == "Galaxy / LRGB" ? "galaxy" : "color" );
    }
-   else if ( route == "dust" || !manual && kind == "Dust" && color && c.L )
+   else if ( route == "dust" )
    {
       rows = color && !c.L ? wnColorSteps( "Dust", c ) : wnGuide( "dust" );
       family = color && !c.L ? "Dust / broadband" : "IFN / Dust / Reflection";
@@ -401,33 +320,32 @@ function wnBuildWorkflow( group, objectType, route )
          }
       rows = wnAddBroadbandBranches( rows, c, family == "IFN / Dust / Reflection" ? "dust" : "color" );
    }
-   else if ( route == "sho" || !manual && c.SII && c.Ha && c.OIII && (emission || kind == "Unknown") && !(c.L && color) )
+   else if ( route == "sho" )
    {
       rows = wnGuide( "sho" ); family = "SHO Emission Nebula";
       if ( !(c.SII && c.Ha && c.OIII) ) missing = "Check that SII, H-alpha and OIII are available before building SHO. Extract H-alpha and OIII first if using dual-band data.";
+      if ( c.Dual && (channels.indexOf( "Ha" ) < 0 || channels.indexOf( "OIII" ) < 0) ) rows.unshift( wnDualExtraction() );
       if ( !(c.R && c.G && c.B) && !c.RGB && !c.OSC ) rows = wnDrop( rows, ["sho-22"] );
       else rows = wnDrop( rows, ["sho-23"] );
    }
-   else if ( route == "hoo" || !manual && c.Ha && c.OIII && !color )
+   else if ( route == "hoo" )
    {
-      rows = wnGuide( "hoo" ); family = kind == "SNR" ? "HOO / Supernova Remnant" : "HOO Emission";
+      rows = wnGuide( "hoo" ); family = "HOO / Supernova Remnant";
       if ( !(c.Ha && c.OIII) ) missing = "Provide H-alpha and OIII masters or a dual-band stack before building HOO.";
-      if ( c.Dual ) rows.unshift( wnStep( "dual-extract", "Extract H-alpha and OIII", "Extract separate H-alpha and OIII channels from the dual-band OSC integration. Inspect cross-talk and halos, then align the extracted linear channels before following the HOO stages." ) );
+      if ( c.Dual && (channels.indexOf( "Ha" ) < 0 || channels.indexOf( "OIII" ) < 0) ) rows.unshift( wnDualExtraction() );
       if ( !(c.R && c.G && c.B) && !c.RGB && !c.OSC ) rows = wnDrop( rows, ["hoo-23"] );
       if ( !c.SII ) rows = wnDrop( rows, ["hoo-22"] );
    }
-   else if ( route == "broadband" || color )
+   else if ( route == "broadband" )
    {
-      rows = wnColorSteps( manual ? "Unknown" : kind, c );
-      family = manual ? "Broadband / OSC" : kind == "Unknown" ? "Broadband / object unconfirmed" : kind + " / broadband";
-      if ( c.L && color ) family = manual || kind == "Unknown" ? "LRGB" : kind + " / LRGB";
+      rows = wnColorSteps( "", c );
+      family = c.L && color ? "LRGB" : "Broadband / OSC";
       rows = wnAddBroadbandBranches( rows, c, "color" );
       if ( !color ) missing = "Provide a broadband RGB or OSC stack, or R, G and B masters.";
    }
    else
    {
-      rows = [wnStep( "incomplete-1", "Inspect available masters", "The detected files do not form a complete color combination. Confirm target and channel names; add the missing stacks, then rescan." ),
-              wnStep( "incomplete-2", "Choose a processing route", "For SHO, provide SII/H-alpha/OIII. For HOO, provide H-alpha/OIII. For RGB, provide R/G/B, RGB or OSC. Luminance is optional." )];
+      rows = [wnStep( "incomplete-2", "Choose a processing route", "For SHO, open SII, H-alpha and OIII. For HOO, open H-alpha and OIII or a dual-band stack. For broadband, open R, G and B, RGB, or OSC. You can also choose a workflow directly." )];
       family = "Incomplete channel set";
    }
    if ( missing ) rows.unshift( wnStep( "confirm-inputs", "Confirm workflow inputs", missing ) );
@@ -436,11 +354,16 @@ function wnBuildWorkflow( group, objectType, route )
    // Optional stages from the guides remain visible; the user decides whether to use them.
    for ( var i = 0; i < rows.length; ++i )
       if ( /optional|star|halo|deep|mask|blend|luminance|sii|oiii/i.test( rows[i].title ) ) rows[i].lane = 1;
-   return { family:family, kind:kind, combo:wnCombination( c ), steps:rows };
+   return { family:family, combo:combo, steps:rows };
 }
-function wnProgressKey( group, workflow )
+function wnDualExtraction()
 {
-   return "progress/" + encodeURIComponent( group.key || wnGroupKey( group.target, "" ) ) + "/" + (workflow.templateId || wnCanonical( workflow.family ));
+   return wnStep( "dual-extract", "Extract H-alpha and OIII", "Extract separate H-alpha and OIII channels from the dual-band OSC integration. Inspect cross-talk and halos, then align the extracted linear channels." );
+}
+function wnProgressKey( channels, workflow )
+{
+   return "progress/" + encodeURIComponent( wnChannelKey( channels ) ) + "/" +
+      (workflow.templateId || wnCanonical( workflow.family ));
 }
 function wnLoadProgress( key, previousKeys )
 {
@@ -467,82 +390,27 @@ function wnHasProgress( progress, id ) { return Object.prototype.hasOwnProperty.
 function wnStepChecked( progress, id ) { return wnHasProgress( progress, id ) && progress[id] === true; }
 function wnShort( s, max ) { return s.length > max ? s.substr( 0, max - 1 ) + "..." : s; }
 
-function wnWorkspaceGroupIndex( groups, activeId, previousKey )
-{
-   var previous = 0;
-   for ( var i = 0; i < groups.length; ++i )
-   {
-      if ( groups[i].key == previousKey ) previous = i;
-      if ( activeId && groups[i].files.some( function( file )
-           { return file.window && file.window.mainView.id == activeId; } ) )
-         return i;
-   }
-   return previous;
-}
-
 function WorkflowNavigatorDialog()
 {
    this.__base__ = Dialog;
    this.__base__();
    this.windowTitle = "Workflow Checklist";
-   this.groups = [];
+   this.channels = wnCollectChannels();
    this.customWorkflows = wnLoadCustomLibrary();
-   this.workspaceTarget = { target:"Custom workspace", key:"workspace/custom", channels:{}, type:"Unknown", files:[], placeholder:true };
-   this.group = null;
    this.workflow = null;
    this.progress = {};
-   this.selected = 0;
-   this.directory = wnRead( "directory" );
+   this.pinOnExit = null;
+   this.refreshPinOnExit = null;
    this.status = new Label( this );
-   this.status.text = "Scanning open images and saved project folder...";
-   this.targetInfo = new Label( this );
-   this.targetInfo.useRichText = false;
-
-   this.folderPanel = new Control( this );
-   this.directoryEdit = new Edit( this.folderPanel );
-   this.directoryEdit.text = this.directory;
-   this.directoryEdit.toolTip = "Optional project folder. Scans stacked/master-light/integration image filenames up to four levels deep.";
-   var browse = new PushButton( this.folderPanel ); browse.text = "Browse";
-   browse.onClick = function()
-   {
-      var d = new GetDirectoryDialog;
-      d.caption = "Select a project folder containing stacked images";
-      if ( this.dialog.directoryEdit.text ) d.directory = this.dialog.directoryEdit.text;
-      if ( d.execute() ) { this.dialog.directoryEdit.text = d.directory; this.dialog.scan(); }
-   };
-   var scan = new PushButton( this.folderPanel ); scan.text = "Rescan";
-   scan.onClick = function(){ this.dialog.scan(); };
-   var filesButton = new PushButton( this.folderPanel ); filesButton.text = "Files";
-   filesButton.onClick = function()
-   {
-      var group = this.dialog.group;
-      if ( !group ) return;
-      var lines = [];
-      for ( var i = 0; i < group.files.length; ++i )
-      {
-         var file = group.files[i];
-         var channels = file.channels || wnExtractChannels( file.name );
-         lines.push( file.name + (channels.length ? " [" + channels.join( ", " ) + "]" : "") );
-      }
-      new MessageBox( lines.length ? lines.join( "\n" ) : "No source stacks.", "Source files" ).execute();
-   };
-   var folderRow = new HorizontalSizer; folderRow.spacing = 5;
-   var folderLabel = new Label( this.folderPanel ); folderLabel.text = "Stack folder:";
-   folderRow.add( folderLabel ); folderRow.add( this.directoryEdit, 100 ); folderRow.add( browse ); folderRow.add( scan ); folderRow.add( filesButton );
-   this.folderPanel.sizer = folderRow;
-
    this.channelsLabel = new Label( this );
-   this.channelsLabel.toolTip = "Detected channels for the selected target.";
+   this.channelsLabel.text = this.channels.join( "  " ) || "No channels detected";
    this.optionsPanel = new Control( this );
-   this.typeCombo = new ComboBox( this.optionsPanel );
-   for ( var i = 0; i < WN_TYPES.length; ++i ) this.typeCombo.addItem( WN_TYPES[i] );
-   this.typeCombo.onItemSelected = function(){ this.dialog.renderWorkflow(); };
    this.routeCombo = new ComboBox( this );
-   this.routeCombo.toolTip = "Choose a workflow directly. The override is saved for this target. Select Auto to return to the recommendation.";
+   this.routeCombo.toolTip = "Select Auto to choose a workflow from the detected channels.";
    this.routeCombo.onItemSelected = function( index )
    {
       var dialog = this.dialog;
-      if ( !dialog.group || dialog.restoringSelection || !dialog.routes[index] ) return;
+      if ( dialog.restoringSelection || index < 0 || index >= dialog.routes.length ) return;
       dialog.setRoute( dialog.routes[index][0] );
    };
    this.workflowLabel = new Label( this );
@@ -561,42 +429,13 @@ function WorkflowNavigatorDialog()
    customRow.add( this.customEdit );
    customRow.add( customImport );
    customRow.add( this.customExport );
-   var targetRow = new HorizontalSizer; targetRow.spacing = 7;
-   var typeLabel = new Label( this.optionsPanel ); typeLabel.text = "Object:";
+   var workflowRow = new HorizontalSizer; workflowRow.spacing = 7;
    var routeLabel = new Label( this ); routeLabel.text = "Workflow:";
-   targetRow.add( routeLabel ); targetRow.add( this.routeCombo, 100 );
-   targetRow.add( this.channelsLabel );
+   workflowRow.add( routeLabel ); workflowRow.add( this.routeCombo, 100 );
+   workflowRow.add( this.channelsLabel );
 
-   this.catalogCheck = new CheckBox( this.optionsPanel );
-   this.catalogCheck.text = "Identify with SIMBAD";
-   this.catalogCheck.toolTip = "Use a saved astrometric solution. Sends sky coordinates and a possible object identifier to SIMBAD.";
-   this.catalogCheck.checked = wnRead( "catalogEnabled" ) != "off";
-   this.catalogCheck.onCheck = function( checked )
-   {
-      wnWrite( "catalogEnabled", checked ? "on" : "off" );
-      var dialog = this.dialog;
-      if ( dialog.group && !checked )
-      {
-         dialog.group.catalogKind = "";
-         dialog.group.catalogName = "";
-      }
-      dialog.renderWorkflow();
-      dialog.queueCatalog();
-   };
-   this.catalogLabel = new Label( this );
-   this.catalogLabel.useRichText = false;
-   var optionsRow = new HorizontalSizer; optionsRow.spacing = 8;
-   optionsRow.add( this.catalogCheck ); optionsRow.addStretch();
-   optionsRow.add( typeLabel ); optionsRow.add( this.typeCombo );
-   this.optionsPanel.sizer = new VerticalSizer;
-   this.optionsPanel.sizer.spacing = 6;
-   this.optionsPanel.sizer.add( optionsRow );
-   this.optionsPanel.sizer.add( customRow );
+   this.optionsPanel.sizer = customRow;
    var owner = this;
-   this.catalogTimer = new Timer;
-   this.catalogTimer.interval = 0.1;
-   this.catalogTimer.periodic = false;
-   this.catalogTimer.onTimeout = function(){ owner.identifyTarget(); };
 
    this.checklist = new TreeBox( this );
    this.checklist.setMinSize( 360, 250 );
@@ -623,12 +462,7 @@ function WorkflowNavigatorDialog()
    var instructions = new CheckBox( this ); instructions.text = "Instructions";
    instructions.onCheck = function( checked ){ owner.detail.visible = checked; };
    var setup = new CheckBox( this ); setup.text = "Setup";
-   setup.onCheck = function( checked )
-   {
-      owner.folderPanel.visible = checked;
-      owner.optionsPanel.visible = checked;
-   };
-   this.folderPanel.hide();
+   setup.onCheck = function( checked ){ owner.optionsPanel.visible = checked; };
    this.optionsPanel.hide();
    var close = new PushButton( this ); close.text = "Close";
    close.onClick = function(){ this.dialog.ok(); };
@@ -655,124 +489,25 @@ function WorkflowNavigatorDialog()
    this.sizer = new VerticalSizer;
    this.sizer.margin = 10;
    this.sizer.spacing = 6;
-   this.sizer.add( targetRow );
-   this.sizer.add( this.targetInfo );
-   this.sizer.add( this.folderPanel );
+   this.sizer.add( workflowRow );
    this.sizer.add( this.optionsPanel );
-   this.sizer.add( this.catalogLabel );
    this.sizer.add( this.workflowLabel );
    this.sizer.add( this.status );
    this.sizer.add( this.checklist, 100 );
    this.sizer.add( this.detail );
    this.sizer.add( foot );
    this.resize( 485, 445 );
-   this.scan();
+   this.routeKey = "route/" + encodeURIComponent( wnChannelKey( this.channels ) );
+   var route = wnRead( this.routeKey );
+   this.refreshRoutes( route );
+   this.setRoute( this.routes[this.routeCombo.currentItem][0] );
 }
 WorkflowNavigatorDialog.prototype = new Dialog;
 
-WorkflowNavigatorDialog.prototype.scan = function()
-{
-   this.directory = this.directoryEdit.text.replace( /^\s+|\s+$/g, "" );
-   if ( this.directory && !File.directoryExists( this.directory ) )
-   {
-      new MessageBox( "Stack folder does not exist: " + this.directory, "Workflow Navigator" ).execute();
-      return;
-   }
-   wnWrite( "directory", this.directory );
-   var oldTarget = this.group ? this.group.key : "";
-   var active = ImageWindow.activeWindow, activeId = active && !active.isNull ? active.mainView.id : "";
-   this.groups = wnCollect( this.directory );
-   this.chooseTarget( wnWorkspaceGroupIndex( this.groups, activeId, oldTarget ) );
-};
-WorkflowNavigatorDialog.prototype.chooseTarget = function( index )
-{
-   if ( this.restoringSelection || index < 0 || (this.groups.length && index >= this.groups.length) ) return;
-   this.group = this.groups[index] || this.workspaceTarget;
-   this.refreshChannels();
-   this.restoringSelection = true;
-   this.typeCombo.currentItem = 0;
-   this.restoringSelection = false;
-   var selectedRoute = wnRead( "route/" + encodeURIComponent( this.group.key ) );
-   var legacyKeys = this.group.legacyKeys || [];
-   for ( var i = 0; !selectedRoute && i < legacyKeys.length; ++i )
-      selectedRoute = wnRead( "route/" + encodeURIComponent( legacyKeys[i] ) );
-   this.refreshRoutes( selectedRoute );
-   this.renderWorkflow();
-   this.queueCatalog();
-};
-WorkflowNavigatorDialog.prototype.refreshChannels = function()
-{
-   this.channelsLabel.text = wnChannelList( this.group.channels ).join( "  " );
-};
-
-WorkflowNavigatorDialog.prototype.queueCatalog = function()
-{
-   this.catalogTimer.stop();
-   this.catalogLabel.toolTip = "";
-   if ( !this.group || this.group.placeholder )
-   {
-      this.catalogLabel.text = "";
-      return;
-   }
-   if ( !this.catalogCheck.checked )
-      this.catalogLabel.text = "Using filenames and channels";
-   else
-   {
-      this.catalogLabel.text = "Checking for a saved astrometric solution...";
-      this.catalogTimer.start();
-   }
-};
-WorkflowNavigatorDialog.prototype.identifyTarget = function()
-{
-   var group = this.group;
-   if ( !group || !this.catalogCheck.checked ) return;
-   if ( typeof group.field == "undefined" ) group.field = wnFindField( group.files );
-   var field = group.field;
-   if ( !field )
-   {
-      this.catalogLabel.text = "No saved astrometric solution. Using filenames and channels.";
-      return;
-   }
-
-   var fieldText = "RA " + field.ra.toFixed( 5 ) + "°, Dec " + field.dec.toFixed( 5 ) + "° from " + field.file;
-   this.catalogLabel.toolTip = fieldText;
-   for ( var i = 0; i < field.channels.length; ++i )
-      group.channels[field.channels[i]] = true;
-   this.refreshChannels();
-   if ( !group.catalogResult )
-   {
-      try { group.catalogResult = wnLookupField( field, group.target ); }
-      catch ( e )
-      {
-         this.catalogLabel.text = "Solved field found. SIMBAD is unavailable. Using filenames and channels.";
-         console.warningln( "Workflow Navigator: " + e );
-         this.renderWorkflow();
-         return;
-      }
-   }
-   var result = group.catalogResult;
-   if ( !result.match )
-      this.catalogLabel.text = "Solved field found. No confident catalog match.";
-   else
-   {
-      var candidate = result.match;
-      if ( !result.ambiguous )
-      {
-         group.catalogKind = candidate.kind;
-         if ( !group.target )
-            group.catalogName = candidate.name;
-      }
-      var description = candidate.description || candidate.kind;
-      this.catalogLabel.text = wnShort( (result.ambiguous ? "Ambiguous field · possible match " : "SIMBAD · ")
-         + candidate.name + " (" + description + ")", 115 );
-      this.catalogLabel.toolTip = this.catalogLabel.text + "\n" + fieldText;
-   }
-   this.renderWorkflow();
-};
 WorkflowNavigatorDialog.prototype.refreshRoutes = function( selected )
 {
    this.restoringSelection = true;
-   this.routes = this.group.placeholder ? [["auto", "Choose a custom workflow"]] : WN_ROUTES.slice();
+   this.routes = WN_ROUTES.slice();
    for ( var i = 0; i < this.customWorkflows.length; ++i )
    {
       var template = this.customWorkflows[i];
@@ -789,7 +524,7 @@ WorkflowNavigatorDialog.prototype.refreshRoutes = function( selected )
 
 WorkflowNavigatorDialog.prototype.setRoute = function( route )
 {
-   wnWrite( "route/" + encodeURIComponent( this.group.key ), route );
+   wnWrite( this.routeKey, route );
    this.renderWorkflow();
 };
 
@@ -872,38 +607,29 @@ WorkflowNavigatorDialog.prototype.exportCustomWorkflow = function()
 
 WorkflowNavigatorDialog.prototype.renderWorkflow = function()
 {
-   if ( !this.group || this.restoringSelection ) return;
-   var type = WN_TYPES[this.typeCombo.currentItem] || "Auto";
-   var route = (this.routes[this.routeCombo.currentItem] || WN_ROUTES[0])[0];
+   if ( this.restoringSelection ) return;
+   var route = this.routes[this.routeCombo.currentItem][0];
    var template = this.selectedTemplate();
    this.customEdit.enabled = this.customExport.enabled = !!template;
-   this.typeCombo.enabled = !this.group.placeholder && !template;
-   if ( template )
-   {
-      this.workflow = { family:template.name, templateId:template.id,
-         kind:type == "Auto" ? this.group.catalogKind || this.group.type : type,
-         combo:wnCombination( this.group.channels ), steps:template.steps };
-   }
-   else if ( this.group.placeholder )
+   if ( !this.channels.length && route == "auto" )
    {
       this.workflow = null;
       this.checklist.clear();
       this.setWorkspaceChecklistEnabled( false );
-      this.workflowLabel.text = "No workflow selected";
-      this.targetInfo.text = "No source stacks";
-      this.status.text = "Open stacked images, or create or import a custom workflow.";
+      this.workflowLabel.text = "";
+      this.status.text = "Open images or choose a workflow.";
       this.detail.text = "";
       return;
    }
-   else
-      this.workflow = wnBuildWorkflow( this.group, type, route );
+   this.workflow = template ? { family:template.name, templateId:template.id, steps:template.steps } :
+      wnBuildWorkflow( this.channels, route );
    this.setWorkspaceChecklistEnabled( true );
-   this.progressKey = wnProgressKey( this.group, this.workflow );
-   var pin = wnChecklistPayload( this.group, this.workflow );
-   this.progress = wnLoadProgress( this.progressKey, pin.previousKeys );
+   var pin = wnChecklistPayload( this.channels, this.workflow );
+   this.progressKey = pin.key;
+   this.progress = wnLoadProgress( this.progressKey );
    wnSyncProgress( pin, this.progress );
    wnShowPin( pin, this.progress, false );
-   this.workflowLabel.text = (template ? "Custom · " : route == "auto" ? "" : "Manual · ") + this.workflow.family;
+   this.workflowLabel.text = this.workflow.family;
    this.buildingChecklist = true;
    this.checklist.clear();
    for ( var i = 0; i < this.workflow.steps.length; ++i )
@@ -925,7 +651,7 @@ WorkflowNavigatorDialog.prototype.setWorkspaceChecklistEnabled = function( enabl
 WorkflowNavigatorDialog.prototype.createChecklistIcon = function()
 {
    if ( !this.workflow ) return;
-   var pin = wnChecklistPayload( this.group, this.workflow );
+   var pin = wnChecklistPayload( this.channels, this.workflow );
    wnStorePin( pin );
    Parameters.set( "wnPinnedKey", pin.key );
    this.newInstance();
@@ -936,7 +662,7 @@ WorkflowNavigatorDialog.prototype.pinWorkspaceChecklist = function()
    if ( !this.workflow ) return;
    try
    {
-      var pin = wnChecklistPayload( this.group, this.workflow );
+      var pin = wnChecklistPayload( this.channels, this.workflow );
       wnStorePin( pin );
       this.pinOnExit = pin;
       this.ok();
@@ -948,20 +674,14 @@ WorkflowNavigatorDialog.prototype.saveProgress = function()
 {
    wnWrite( this.progressKey, JSON.stringify( this.progress ) );
    if ( wnPinWindow( this.progressKey ) )
-      this.refreshPinOnExit = wnChecklistPayload( this.group, this.workflow );
+      this.refreshPinOnExit = wnChecklistPayload( this.channels, this.workflow );
 };
 
 WorkflowNavigatorDialog.prototype.updateCount = function()
 {
    var done = 0, s = this.workflow.steps;
    for ( var i = 0; i < s.length; ++i ) if ( wnStepChecked( this.progress, s[i].id ) ) ++done;
-   var count = this.group.files.length;
-   var label = this.group.catalogName || this.group.target;
-   this.targetInfo.text = this.group.placeholder ? "No source stacks" :
-      (label ? wnShort( label, 60 ) + "   " : "") + "[" + this.workflow.combo + "]   ·   " + count +
-      (count == 1 ? " source stack" : " source stacks");
-   this.status.text = (this.group.placeholder ? "" : "Object   " + this.workflow.kind + "   ·   ") +
-      done + "/" + s.length + " complete";
+   this.status.text = done + "/" + s.length + " complete";
 };
 WorkflowNavigatorDialog.prototype.selectStep = function( index )
 {
@@ -990,11 +710,10 @@ function main()
 
       var dialog = new WorkflowNavigatorDialog;
       dialog.execute();
-      dialog.catalogTimer.stop();
       if ( dialog.pinOnExit )
-         wnShowPin( dialog.pinOnExit, wnLoadProgress( dialog.pinOnExit.key, dialog.pinOnExit.previousKeys ), true );
+         wnShowPin( dialog.pinOnExit, wnLoadProgress( dialog.pinOnExit.key ), true );
       else if ( dialog.refreshPinOnExit )
-         wnShowPin( dialog.refreshPinOnExit, wnLoadProgress( dialog.refreshPinOnExit.key, dialog.refreshPinOnExit.previousKeys ), false );
+         wnShowPin( dialog.refreshPinOnExit, wnLoadProgress( dialog.refreshPinOnExit.key ), false );
    }
    catch ( e ) { new MessageBox( String( e.message || e ), "Workflow Checklist" ).execute(); }
 }

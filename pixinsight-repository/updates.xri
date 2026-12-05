@@ -4,7 +4,7 @@
       <p>Personal PixInsight scripts.</p>
    </description>
    <platform os="all" arch="noarch" version="1.8.9:1.9.99">
-      <package fileName="pi_scripts-20261205-051444.zip" sha1="9d8f338f86a3f94f38b3047562637d1192653dce" type="script" releaseDate="20261205">
+      <package fileName="pi_scripts-20261205-053238.zip" sha1="fdc1619475b51d91ade1ff6d203a7d387874ec27" type="script" releaseDate="20261205">
          <title>Personal PixInsight scripts 20261205</title>
          <description>All JavaScript files under the pi_scripts directory.</description>
       </package>

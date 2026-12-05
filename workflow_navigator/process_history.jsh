@@ -23,27 +23,13 @@ var WN_CUSTOM_HISTORY_TOOLS = [
    "HistogramTransformation", "ArcsinhStretch", "StatisticalStretch", "MaskedStretch"
 ];
 
-function wnHistoryTarget( pin, window )
-{
-   var path = window.filePath || "";
-   var name = path ? wnBase( path ) : window.mainView.id;
-   var key = pin.key.split( "/" )[1];
-   if ( !key || key == "workspace%2Fcustom" || wnReadPin( window ) ) return false;
-   var target = wnImageTarget( window, name );
-   var legacyKey = wnLegacyGroupKey( name, path );
-   return key == encodeURIComponent( wnGroupKey( target, path ) ) ||
-      (target || legacyKey.indexOf( "untitledtarget/" ) == 0) && key == encodeURIComponent( legacyKey );
-}
-
-function wnExecutedProcesses( pin )
+function wnExecutedProcesses()
 {
    var executed = { all:Object.create( null ), color:Object.create( null ) };
-   var windows = ImageWindow.windows;
+   var windows = wnWorkspaceImages();
    for ( var i = 0; i < windows.length; ++i )
    {
-      var window = windows[i];
-      if ( !window || window.isNull || window.mainView.isNull || !wnHistoryTarget( pin, window ) ) continue;
-      var view = window.mainView;
+      var view = windows[i].mainView;
       // Older PJSR builds expose the history index without the process instances.
       ["initialProcessing", "processing"].forEach( function( property )
       {
@@ -102,7 +88,7 @@ function wnApplyHistory( pin, progress, executed )
 
 function wnSyncProgress( pin, progress )
 {
-   if ( !wnApplyHistory( pin, progress, wnExecutedProcesses( pin ) ) ) return false;
+   if ( !wnApplyHistory( pin, progress, wnExecutedProcesses() ) ) return false;
    wnWrite( pin.key, JSON.stringify( progress ) );
    return true;
 }
