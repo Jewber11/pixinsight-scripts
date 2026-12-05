@@ -20,7 +20,7 @@ while IFS= read -r -d '' source_file; do
    mkdir -p "$(dirname "$destination")"
    cp "$source_file" "$destination"
 done < <(
-   find "$scripts_root" -type f -name '*.js' \
+   find "$scripts_root" -type f \( -name '*.js' -o -name '*.jsh' \) \
       -not -path "$output_dir/*" \
       -not -path "$repo_dir/.git/*" \
       -print0

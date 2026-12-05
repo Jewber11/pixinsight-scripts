@@ -1,6 +1,6 @@
 # Personal PixInsight scripts
 
-`build-pixinsight-repository.sh` packages every `.js` file below this directory.
+`build-pixinsight-repository.sh` packages the `.js` scripts and their `.jsh` includes.
 Directory layout stays intact inside `src/scripts`.
 
 Build after adding or changing scripts:
@@ -27,7 +27,22 @@ Keep the trailing `/`. In PixInsight use:
 4. Apply changes and restart PixInsight.
 
 Every script needs a `#feature-id` directive to appear in the Script menu.
-This script appears under `Sam's Scripts > Automatic Subframe Cull`.
+
+## Workflow Navigator
+
+Run `Script > Sam's Scripts > Workflow Navigator`. It scans open PixInsight images on launch. Select a project folder to also scan stacked or integrated XISF/FITS/TIFF masters. The folder is remembered and rescanned next time. Choose a target when multiple are found. Click a flowchart card to read its guidance, or use either checkbox to record completion. Progress is saved per target and workflow in PixInsight settings.
+
+With **Identify with SIMBAD** enabled, the script reads a saved astrometric solution from one stack for the selected target. It prefers stacks already open and can read saved stacks from the selected folder. It sends the field coordinates and available object identifiers to [SIMBAD](https://simbad.cfa.harvard.edu/simbad/) and displays the match and its catalog type. The automatic workflow uses a confident catalog class together with the detected channels. Unsolved, unmatched, ambiguous, and offline fields fall back to filenames and channels.
+
+Use **Workflow** to select Galaxy, IFN / Dust / Reflection, SHO, HOO, or Broadband / OSC directly. The choice is saved for the target. Select **Auto (recommended)** to restore automatic selection. Use **Object** to correct the object class while keeping automatic workflow selection. A manually selected guide shows a **Confirm workflow inputs** stage when its required channels are missing.
+
+The bundled guide text comes from the four Markdown workflows in `~/Desktop/pi_processing/workflows` and covers galaxy LRGB/Ha, SHO, HOO/SNR, and IFN/dust/reflection. RGB, OSC, HaRGB, HaOIIIRGB, and OSC plus dual-band stacks use a broadband or emission adaptation.
+
+Recommended names include a target, channel, and stack marker, for example `M31_Ha_masterLight.xisf`, `Veil_OIII_integration.xisf`, and `Rosette_OSC_stack.xisf`. For files directly in the selected folder, a target and channel are sufficient. Recognized channels include L, R/G/B, RGB, OSC, Ha, OIII, SII, SHO, HOO, and dual-band labels.
+
+Workflow sequencing was cross-checked against the tool authors' current guidance: [BlurXTerminator](https://www.rc-astro.com/blurxterminator-technical-manual/) on linear data before denoising, with Correct Only before SPCC for broadband color; [StarXTerminator](https://www.rc-astro.com/starxterminator-usage-notes/) before GHS and with Unscreen off for linear star extraction; [NoiseXTerminator](https://www.rc-astro.com/noisexterminator-2-ai3-user-manual-pixinsight/) after deconvolution; and the [GHS authors' process documentation](https://www.ghsastro.co.uk/doc/tools/GeneralizedHyperbolicStretch/GeneralizedHyperbolicStretch.html) for controlled stretch passes. The source guides supply the per-target settings and mask/branch details. No fixed settings guarantee the best result for every dataset, so inspect each stage before marking it done.
+
+To refresh the embedded guide text after editing the four source documents, run `python3 workflow_navigator/generate_guide_data.py ~/Desktop/pi_processing/workflows`, then rebuild the repository. Run `node tests/workflow_navigator.cjs` to check filename classification and workflow selection.
 
 ## Adaptive Faint Emission
 
