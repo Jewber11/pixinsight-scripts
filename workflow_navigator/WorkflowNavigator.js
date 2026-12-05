@@ -478,6 +478,7 @@ function WorkflowNavigatorDialog()
    this.pinChecklist.text = "Pin to workspace";
    this.pinChecklist.toolTip = "Show a native checklist view and close this editor.";
    this.pinChecklist.onClick = function(){ this.dialog.pinWorkspaceChecklist(); };
+   this.pinView = new WNPinViewControls( this );
    var foot = new HorizontalSizer;
    foot.spacing = 6;
    foot.add( this.checklistIcon );
@@ -495,6 +496,7 @@ function WorkflowNavigatorDialog()
    this.sizer.add( this.status );
    this.sizer.add( this.checklist, 100 );
    this.sizer.add( this.detail );
+   this.sizer.add( this.pinView.sizer );
    this.sizer.add( foot );
    this.resize( 485, 445 );
    this.routeKey = "route/" + encodeURIComponent( wnChannelKey( this.channels ) );
@@ -625,6 +627,7 @@ WorkflowNavigatorDialog.prototype.renderWorkflow = function()
       wnBuildWorkflow( this.channels, route );
    this.setWorkspaceChecklistEnabled( true );
    var pin = wnChecklistPayload( this.channels, this.workflow );
+   this.pinView.set( pin.view );
    this.progressKey = pin.key;
    this.progress = wnLoadProgress( this.progressKey );
    wnSyncProgress( pin, this.progress );
@@ -646,6 +649,8 @@ WorkflowNavigatorDialog.prototype.setWorkspaceChecklistEnabled = function( enabl
 {
    this.checklistIcon.enabled = enabled;
    this.pinChecklist.enabled = enabled;
+   this.pinView.mode.enabled = enabled;
+   if ( !enabled ) this.pinView.count.enabled = false;
 };
 
 WorkflowNavigatorDialog.prototype.createChecklistIcon = function()
@@ -663,6 +668,7 @@ WorkflowNavigatorDialog.prototype.pinWorkspaceChecklist = function()
    try
    {
       var pin = wnChecklistPayload( this.channels, this.workflow );
+      pin.view = this.pinView.get();
       wnStorePin( pin );
       this.pinOnExit = pin;
       this.ok();

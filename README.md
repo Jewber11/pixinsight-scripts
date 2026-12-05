@@ -42,11 +42,11 @@ In **Setup**, use **New custom** to create a checklist. Give it a name, then add
 
 ### Checklist while processing
 
-Click **Pin to workspace**. Navigator closes and leaves a native PixInsight checklist view behind. Move it beside your images, leave it in the background, or minimize it to a workspace icon with PixInsight's image window controls. The pinned view stays available after the script ends.
+Choose **Next step**, **Next 3 steps**, **Custom**, or **All steps** under **Pinned view**, then click **Pin to workspace**. The pin starts at the first unchecked step in compact modes. Use the image window's vertical scrollbar to browse forward or backward without marking steps complete or installing a module. Move the pin beside your images or minimize it to a workspace icon.
 
 On PixInsight versions that expose process instances in image history, Navigator checks for recognized operations on open workspace images when you reopen the editor. Matches such as SPCC, StarXTerminator, and the first GHS pass are saved to the checklist and reflected in the pinned view. Manually cleared checkmarks stay clear. Review stages that require a judgment call, a separate pass, or a script that leaves no recognizable image history.
 
-To reopen the editor, activate the checklist view and run **Workflow Navigator** again, or drag the blue **New Instance** triangle onto the workspace once to create an edit shortcut. Open that process icon for the compact checkbox editor. PixInsight's scripting API exposes active console log captures and does not provide a background console monitor for a pinned image.
+To change the pinned view or check off steps, activate the pin and run **Workflow Navigator** again. You can also drag the blue **New Instance** triangle onto the workspace to create a shortcut to the editor.
 
 Workflow sequencing was cross-checked against the tool authors' current guidance: [BlurXTerminator](https://www.rc-astro.com/blurxterminator-technical-manual/) on linear data before denoising, with Correct Only before SPCC for broadband color; [StarXTerminator](https://www.rc-astro.com/starxterminator-usage-notes/) before GHS and with Unscreen off for linear star extraction; [NoiseXTerminator](https://www.rc-astro.com/noisexterminator-2-ai3-user-manual-pixinsight/) after deconvolution; and the [GHS authors' process documentation](https://www.ghsastro.co.uk/doc/tools/GeneralizedHyperbolicStretch/GeneralizedHyperbolicStretch.html) for controlled stretch passes. The source guides supply the per-target settings and mask/branch details. No fixed settings guarantee the best result for every dataset, so inspect each stage before marking it done.
 

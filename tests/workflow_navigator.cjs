@@ -41,7 +41,21 @@ function ImageWindow(width, height, channels, bits, real, isColor, id) {
     propertyValue:name => name === 'WorkflowNavigator:Checklist' ? property : null,
     beginProcess:noop, endProcess:noop
   };
-  this.show = this.bringToFront = this.fitWindow = noop;
+  let outerHeight;
+  Object.defineProperty(this, 'height', {
+    get:() => outerHeight,
+    set:value => { outerHeight = Math.max(value, 180); }
+  });
+  this.show = this.bringToFront = noop;
+  this.fitWindow = () => {
+    this.width = width + 12;
+    this.height = Math.min(height, 400) + 26;
+    this.viewportPosition = {x:0, y:0};
+  };
+  Object.defineProperty(this, 'visibleViewportRect', {get() {
+    const visibleHeight = this.height - 26;
+    return {width:this.width - 12 - (visibleHeight < height ? 15 : 0), height:visibleHeight};
+  }});
   this.forceClose = () => { windows.splice(windows.indexOf(this), 1); };
   windows.push(this);
 }
@@ -56,6 +70,8 @@ function openView({id, path = '', color = false, fits = [], filter = null, curre
 const context = vm.createContext({
   console, Dialog, Control, ComboBox, TreeBox, TreeBoxNode, ImageWindow,
   Label:Control, PushButton:Control, CheckBox:Control, TextBox:Control, ToolButton:Control,
+  SpinBox:function(){ this.setRange = noop; },
+  Point:function(x, y){ this.x = x; this.y = y; },
   HorizontalSizer:Sizer, VerticalSizer:Sizer, DataType_UCString:0, UndoFlag_NoSwapFile:0,
   Settings:{read:key => settings.get(key), write:(key, type, value) => settings.set(key, value)},
   MessageBox:function(message){ this.execute = () => { throw new Error(message); }; },
@@ -162,8 +178,9 @@ const pinKey = evaluate('reopened.pinOnExit.key');
 assert.equal(pinKey, 'progress/channels%2FL%2BHa%2BRGB/galaxylrgb');
 const card = evaluate('var pin = reopened.pinOnExit; wnShowPin(pin, wnLoadProgress(pin.key), true)');
 ImageWindow.windows = windows;
-assert.equal(drawnText.get(31), 'L  Ha  RGB');
-assert.match(drawnText.get(45), /^0 \/ /, 'Luminance-only GHS does not mark the RGB stretch');
+assert.equal(evaluate('wnReadPin(wnPinWindow(pin.key)).view.mode'), 'one');
+assert.deepEqual(json(evaluate('wnReadPin(wnPinWindow(pin.key)).checkedStages')), [],
+  'Luminance-only GHS does not mark the RGB stretch');
 assert.equal(evaluate('wnShowPin(pin, wnLoadProgress(pin.key), false)'), card);
 assert.deepEqual(json(evaluate('wnCollectChannels()')), ['L','Ha','RGB'], 'The pinned card is not a source image');
 
@@ -172,7 +189,7 @@ windows.push(openView({id:'any_RGB_starless', color:true,
 settings.set('WorkflowNavigator/v1/' + pinKey, '{"galaxy-12":false}');
 evaluate('reopened = new WorkflowNavigatorDialog');
 assert.equal(evaluate('wnPinWindow(pin.key)'), card);
-assert.match(drawnText.get(45), /^2 \/ /);
+assert.deepEqual(json(evaluate('wnReadPin(wnPinWindow(pin.key)).checkedStages')), ['galaxy-9','galaxy-15']);
 assert.deepEqual(JSON.parse(settings.get('WorkflowNavigator/v1/' + pinKey)),
   {'galaxy-12':false,'galaxy-9':true,'galaxy-15':true});
 assert.equal(evaluate('wnStepChecked(wnLoadProgress(pin.key), "galaxy-16")'), false, 'A first GHS pass does not mark the second pass');
@@ -187,6 +204,37 @@ evaluate(`var legacyCard = new ImageWindow(400, 128, 3, 8, false, true, "Checkli
 assert.equal(evaluate('wnStepChecked(wnLoadProgress(oldPin.key), "galaxy-3")'), true);
 assert.equal(evaluate('wnReadPin(wnPinWindow(oldPin.key)).stages.length'), 1);
 assert.equal(evaluate('"target" in wnReadPin(wnPinWindow(oldPin.key))'), false);
+
+context.browsePin = {key:'progress/browse/test', title:'Browse test', channels:[],
+  stages:Array.from({length:8}, (_, i) => ({id:'step-' + i, title:'Stage ' + (i + 1)}))};
+drawnText.clear();
+const browseCard = evaluate('var browseCard = wnShowPin(browsePin, {}, true); browseCard');
+assert.equal(browseCard.mainView.image.width, 244);
+assert.equal(browseCard.visibleViewportRect.width, 244);
+assert.equal(browseCard.visibleViewportRect.height, 154);
+assert.equal(browseCard.mainView.image.height, 8 * 154, 'Every step stays in the scrollable image');
+assert.deepEqual([...drawnText].filter(([y]) => y < 154).map(([, title]) => title), ['1. Stage 1']);
+assert.ok([...drawnText.values()].includes('8. Stage 8'));
+evaluate('browseCard.viewportPosition = new Point(0, 90); wnShowPin(browsePin, {}, true)');
+assert.equal(browseCard.viewportPosition.y, 90, 'Revealing the same pin keeps its scroll position');
+assert.equal(settings.has('WorkflowNavigator/v1/' + context.browsePin.key), false);
+
+evaluate('browsePin.view.mode = "three"; browseCard = wnShowPin(browsePin, {"step-0":true}, false)');
+assert.equal(evaluate('browseCard.visibleViewportRect.height'), 154);
+assert.equal(evaluate('browseCard.viewportPosition.y'), 154, 'Tracking starts at the first unchecked step');
+evaluate('browsePin.view = {mode:"custom", count:4}; browseCard = wnShowPin(browsePin, {}, false)');
+assert.equal(evaluate('browseCard.visibleViewportRect.height'), 154);
+assert.deepEqual(json(evaluate('wnLoadPinned(browsePin.key).view')), {mode:'custom', count:4});
+evaluate('browsePin.view.mode = "all"; browseCard = wnShowPin(browsePin, {"step-0":true}, false)');
+assert.equal(evaluate('browseCard.visibleViewportRect.height'), 34 + 8 * 18);
+assert.equal(drawnText.get(28), '1 / 8 complete');
+
+evaluate(`var execute = Dialog.prototype.execute;
+  Dialog.prototype.execute = function(){ this.pinView.mode.currentItem = 2; this.pinView.count.value = 6; };
+  wnEditPin( wnLoadPinned( browsePin.key ) );
+  Dialog.prototype.execute = execute;`);
+assert.deepEqual(json(evaluate('wnLoadPinned(browsePin.key).view')), {mode:'custom', count:6});
+assert.equal(evaluate('wnPinWindow(browsePin.key).visibleViewportRect.height'), 180);
 
 context.customPin = {key:'progress/channels%2FRGB/custom-test', stages:[
   {id:'step-first',title:'First GHS pass'}, {id:'step-second',title:'Second GHS pass'},

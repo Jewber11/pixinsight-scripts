@@ -1,11 +1,62 @@
 /* A pinned checklist uses a native PixInsight image window and needs no live script. */
 var WN_PIN_PROPERTY = "WorkflowNavigator:Checklist";
+var WN_PIN_MODES = ["one", "three", "custom", "all"];
+var wnPinMinimumHeight = 0;
 
 function wnChecklistPayload( channels, workflow )
 {
-   return { key:wnProgressKey( channels, workflow ), title:workflow.family, channels:channels,
+   var key = wnProgressKey( channels, workflow ), previous = wnLoadPinned( key );
+   return { key:key, title:workflow.family, channels:channels, view:wnPinView( previous && previous.view ),
       stages:workflow.steps.map( function( step )
       { return { id:step.id, title:step.title, detail:step.detail }; } ) };
+}
+
+function wnPinView( view )
+{
+   var count = view && Number( view.count );
+   return { mode:view && WN_PIN_MODES.indexOf( view.mode ) >= 0 ? view.mode : "one",
+      count:count >= 1 && count <= WN_STEP_LIMIT ? Math.floor( count ) : 5 };
+}
+
+function WNPinViewControls( parent )
+{
+   var label = new Label( parent );
+   label.text = "Pinned view";
+   this.mode = new ComboBox( parent );
+   ["Next step", "Next 3 steps", "Custom", "All steps"].forEach( function( name )
+   {
+      this.mode.addItem( name );
+   }, this );
+   this.count = new SpinBox( parent );
+   this.count.setRange( 1, WN_STEP_LIMIT );
+   this.count.toolTip = "Number of steps visible in the pinned checklist.";
+   var controls = this;
+   this.mode.onItemSelected = function( index ){ controls.count.enabled = WN_PIN_MODES[index] == "custom"; };
+   this.sizer = new HorizontalSizer;
+   this.sizer.spacing = 6;
+   this.sizer.add( label );
+   this.sizer.add( this.mode );
+   this.sizer.add( this.count );
+   this.sizer.addStretch();
+}
+
+WNPinViewControls.prototype.set = function( view )
+{
+   this.mode.currentItem = WN_PIN_MODES.indexOf( view.mode );
+   this.count.value = view.count;
+   this.count.enabled = view.mode == "custom";
+};
+
+WNPinViewControls.prototype.get = function()
+{
+   return wnPinView( { mode:WN_PIN_MODES[this.mode.currentItem], count:this.count.value } );
+};
+
+function wnFirstPinStep( pin, checkedStages )
+{
+   for ( var i = 0; i < pin.stages.length; ++i )
+      if ( checkedStages.indexOf( pin.stages[i].id ) < 0 ) return i;
+   return 0;
 }
 
 function wnReadPin( window )
@@ -50,58 +101,96 @@ function wnPinTextLines( font, text, limit )
    return lines;
 }
 
-function wnRenderPin( pin, progress )
+function wnMinimumPinViewport()
+{
+   if ( !wnPinMinimumHeight )
+   {
+      // PixInsight clamps the native frame to a platform-dependent minimum.
+      var probe = new ImageWindow( 64, 512, 1, 8, false, false, "ChecklistSizing" );
+      try
+      {
+         probe.show();
+         probe.zoomFactor = 1;
+         probe.height = 1;
+         wnPinMinimumHeight = Math.max( 1, probe.visibleViewportRect.height );
+      }
+      finally { probe.forceClose(); }
+   }
+   return wnPinMinimumHeight;
+}
+
+function wnRenderPin( pin, checkedStages, start )
 {
    var font = new Font;
    var titleFont = new Font( font );
    titleFont.bold = true;
-   var width = 400, header = font.height*4 + 24, rowPad = 10, rows = [], height = header + 8;
-   var done = 0;
+   var width = Math.max( 244, 22*font.width( "0" ) );
+   var view = pin.view, all = view.mode == "all";
+   var header = all ? font.height*2 + 10 : 0;
+   var rowPad = 6, rows = [], height = header, rowHeight = Math.max( 30, font.height + rowPad );
+   var top = 0;
+   var limit = all ? pin.stages.length : (view.mode == "custom" ? view.count : (view.mode == "three" ? 3 : 1));
+   limit = Math.min( limit, pin.stages.length );
    for ( var i = 0; i < pin.stages.length; ++i )
    {
       var step = pin.stages[i];
-      var lines = wnPinTextLines( font, (i+1) + ". " + step.title, width - 48 );
-      var rowHeight = lines.length*font.height + rowPad;
-      var checked = wnStepChecked( progress, step.id );
-      rows.push( { lines:lines, height:rowHeight, checked:checked } );
-      height += rowHeight;
-      if ( checked ) ++done;
+      var lines = wnPinTextLines( font, (i+1) + ". " + step.title, width - 38 );
+      var checked = checkedStages.indexOf( step.id ) >= 0;
+      var textHeight = lines.length*font.height + rowPad;
+      rowHeight = Math.max( rowHeight, textHeight );
+      rows.push( { lines:lines, height:textHeight, checked:checked } );
+   }
+   var pageHeight = all ? 0 : Math.max( wnMinimumPinViewport(), limit*rowHeight );
+   // Keep each group within one scrollbar page, with the first unchecked step
+   // at the top of its page. Earlier steps stay available by scrolling upward.
+   for ( var first = 0; first < rows.length; first = end )
+   {
+      var end = Math.min( first + limit, first < start ? start : rows.length );
+      var y = height;
+      if ( first == start ) top = height;
+      for ( i = first; i < end; ++i )
+      {
+         if ( !all ) rows[i].height = rowHeight;
+         rows[i].y = y;
+         y += rows[i].height;
+      }
+      height = all ? y : height + pageHeight;
    }
    var bmp = new Bitmap( width, height );
    var graphics = new Graphics( bmp );
    try
    {
       graphics.fillRect( 0, 0, width, height, new Brush( 0xFF17212B ) );
-      graphics.fillRect( 0, 0, width, header, new Brush( 0xFF223649 ) );
-      graphics.font = titleFont;
-      graphics.pen = new Pen( 0xFFEFF6FC );
-      graphics.drawText( 14, font.height + 5, wnPinTextLines( titleFont, pin.title || "Checklist", width - 28 )[0] );
+      if ( all )
+      {
+         graphics.fillRect( 0, 0, width, header, new Brush( 0xFF223649 ) );
+         graphics.font = titleFont;
+         graphics.pen = new Pen( 0xFFEFF6FC );
+         graphics.drawText( 8, font.height + 3, wnPinTextLines( titleFont, pin.title || "Checklist", width - 16 )[0] );
+         graphics.pen = new Pen( 0xFFB6CADE );
+         graphics.font = font;
+         graphics.drawText( 8, 2*font.height + 4, checkedStages.length + " / " + pin.stages.length + " complete" );
+      }
       graphics.font = font;
-      graphics.pen = new Pen( 0xFFB6CADE );
-      var context = pin.channels.join( "  " );
-      graphics.drawText( 14, 2*font.height + 7, wnPinTextLines( font, context || "Workspace checklist", width - 28 )[0] );
-      graphics.drawText( 14, 3*font.height + 9, done + " / " + pin.stages.length + " complete" );
-      graphics.drawText( 14, 4*font.height + 11, "Edit with the checklist icon or Workflow Navigator." );
-      var y = header + 4;
       for ( i = 0; i < rows.length; ++i )
       {
-         var row = rows[i], checkY = y + Math.max( 3, Math.floor( (row.height - 11)/2 ) );
+         var row = rows[i], y = row.y, checkY = y + Math.max( 3, Math.floor( (row.height - 11)/2 ) );
          if ( i % 2 === 0 )
             graphics.fillRect( 0, y, width, y+row.height, new Brush( 0xFF1E2C39 ) );
          graphics.pen = new Pen( row.checked ? 0xFF9CDEBB : 0xFFE4ECF4 );
-         graphics.drawRect( 14, checkY, 25, checkY+11 );
+         graphics.drawRect( 8, checkY, 19, checkY+11 );
          if ( row.checked )
          {
-            graphics.drawLine( 16, checkY+6, 19, checkY+9 );
-            graphics.drawLine( 19, checkY+9, 24, checkY+2 );
+            graphics.drawLine( 10, checkY+6, 13, checkY+9 );
+            graphics.drawLine( 13, checkY+9, 18, checkY+2 );
          }
+         var textY = y + Math.floor( (row.height - row.lines.length*font.height)/2 ) + font.ascent;
          for ( var j = 0; j < row.lines.length; ++j )
-            graphics.drawText( 34, y + 5 + font.ascent + j*font.height, row.lines[j] );
-         y += row.height;
+            graphics.drawText( 26, textY + j*font.height, row.lines[j] );
       }
    }
    finally { graphics.end(); }
-   return bmp;
+   return { bitmap:bmp, top:top, visibleHeight:pageHeight || height };
 }
 
 function wnStorePin( pin )
@@ -113,14 +202,21 @@ function wnShowPin( pin, progress, reveal )
 {
    var previous = wnPinWindow( pin.key );
    if ( !previous && !reveal ) return null;
+   pin.view = wnPinView( pin.view );
    var checkedStages = pin.stages.filter( function( stage )
    {
       return wnStepChecked( progress, stage.id );
    } ).map( function( stage ){ return stage.id; } );
-   var data = JSON.stringify( { key:pin.key, title:pin.title, channels:pin.channels,
+   var data = JSON.stringify( { key:pin.key, title:pin.title, channels:pin.channels, view:pin.view,
       stages:pin.stages, checkedStages:checkedStages } );
-   if ( previous && !reveal && JSON.stringify( wnReadPin( previous ) ) == data ) return previous;
-   var bitmap = wnRenderPin( pin, progress );
+   var oldPin = wnReadPin( previous );
+   if ( previous && JSON.stringify( oldPin ) == data )
+   {
+      if ( reveal ) wnRevealPin( previous );
+      return previous;
+   }
+   var start = pin.view.mode == "all" ? 0 : wnFirstPinStep( pin, checkedStages );
+   var layout = wnRenderPin( pin, checkedStages, start ), bitmap = layout.bitmap;
    var window = previous;
    if ( !window || window.mainView.image.width != bitmap.width || window.mainView.image.height != bitmap.height )
    {
@@ -147,29 +243,40 @@ function wnShowPin( pin, progress, reveal )
    }
    wnStorePin( pin );
 
-   if ( window !== previous )
+   var replaced = window !== previous;
+   var position = previous && previous.position;
+   var iconic = previous && previous.iconic;
+   if ( replaced )
    {
-      if ( previous )
-      {
-         var position = previous.position, iconic = previous.iconic;
-         previous.forceClose();
-         window.show();
-         window.position = position;
-         if ( iconic && !reveal ) window.iconize();
-      }
-      else
-      {
-         window.show();
-         window.zoomFactor = 1;
-         window.fitWindow();
-      }
+      if ( previous ) previous.forceClose();
+      window.show();
    }
-   if ( reveal )
+   if ( replaced || JSON.stringify( oldPin.view ) != JSON.stringify( pin.view ) ||
+        (pin.view.mode != "all" && start != wnFirstPinStep( oldPin, oldPin.checkedStages || [] )) )
    {
       if ( window.iconic ) window.deiconize();
-      window.bringToFront();
+      window.zoomFactor = 1;
+      window.fitWindow();
+      if ( layout.visibleHeight < bitmap.height )
+      {
+         // The visible viewport excludes the frame and scroll bars.
+         var viewport = window.visibleViewportRect;
+         window.height -= Math.max( 0, viewport.height - layout.visibleHeight );
+         window.width += bitmap.width - window.visibleViewportRect.width;
+      }
+      if ( window.visibleViewportRect.height < bitmap.height )
+         window.viewportPosition = new Point( 0, layout.top );
+      if ( position ) window.position = position;
+      if ( iconic && !reveal ) window.iconize();
    }
+   if ( reveal ) wnRevealPin( window );
    return window;
+}
+
+function wnRevealPin( window )
+{
+   if ( window.iconic ) window.deiconize();
+   window.bringToFront();
 }
 
 function wnLoadPinned( key )
@@ -196,6 +303,8 @@ function WNPinnedChecklistDialog( pin, progress )
    this.titleLabel = new Label( this );
    this.titleLabel.text = wnShort( pin.channels.join( "  " ) || pin.title, 54 );
    this.count = new Label( this );
+   this.pinView = new WNPinViewControls( this );
+   this.pinView.set( pin.view );
 
    this.items = new TreeBox( this );
    this.items.numberOfColumns = 1;
@@ -252,6 +361,7 @@ function WNPinnedChecklistDialog( pin, progress )
    this.sizer.spacing = 6;
    this.sizer.add( this.titleLabel );
    this.sizer.add( this.count );
+   this.sizer.add( this.pinView.sizer );
    this.sizer.add( this.items, 100 );
    this.sizer.add( this.detail );
    this.sizer.add( foot );
@@ -274,11 +384,19 @@ function wnEditPin( pin )
    var channels = "channels" in pin && Array.isArray( pin.channels ) ? pin.channels :
       ("combo" in pin ? wnExtractChannels( pin.combo ) : []);
    pin = { key:pin.key, title:pin.title, channels:channels, stages:pin.stages.filter( function( step )
-   { return !wnIsStackInspection( step ); } ) };
+   { return !wnIsStackInspection( step ); } ), view:wnPinView( pin.view ) };
+   if ( !pin.stages.length ) return;
    wnSyncProgress( pin, progress );
    wnShowPin( pin, progress, false );
    var dialog = new WNPinnedChecklistDialog( pin, progress );
    dialog.execute();
-   if ( dialog.changed || dialog.showPin )
+   var view = dialog.pinView.get();
+   var viewChanged = view.mode != pin.view.mode || view.count != pin.view.count;
+   if ( viewChanged )
+   {
+      pin.view = view;
+      wnStorePin( pin );
+   }
+   if ( dialog.changed || dialog.showPin || viewChanged )
       wnShowPin( pin, dialog.progress, !!dialog.showPin );
 }
