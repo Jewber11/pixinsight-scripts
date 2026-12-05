@@ -86,7 +86,8 @@ const context = vm.createContext({
 const script = read('WorkflowNavigator.js').replace(/^#.*$/gm, '').replace(/\nmain\(\);\s*$/, '');
 const evaluate = code => vm.runInContext(code, context);
 evaluate(['Object.assign = undefined;', read('guide_data.jsh'), read('custom_workflows.jsh'),
-  read('workspace_checklist.jsh'), read('process_history.jsh'), script].join('\n'));
+  read('workspace_checklist.jsh'), read('process_history.jsh'), read('workflow_engine.jsh'),
+  read('module_bridge.jsh'), script].join('\n'));
 const json = value => JSON.parse(JSON.stringify(value));
 
 for (const [input, expected] of [
@@ -241,4 +242,29 @@ context.customPin = {key:'progress/channels%2FRGB/custom-test', stages:[
   {id:'step-stars',title:'Run Star X Terminator'}, {id:'step-starnet',title:'Run StarNet'}]};
 assert.equal(evaluate('wnSyncProgress(customPin, wnLoadProgress(customPin.key))'), true);
 assert.deepEqual(JSON.parse(settings.get('WorkflowNavigator/v1/' + context.customPin.key)), {'step-stars':true});
-console.log('Workflow Navigator workspace channel, workflow, and legacy-runtime pin tests passed.');
+
+const nativeRows = record => record.split('\n').map(line => line.split('\t').map(decodeURIComponent));
+const nativeDetected = nativeRows(evaluate('wnModuleWorkflow("detect", "", "", "", false)'));
+assert.deepEqual(nativeDetected[0].slice(0, 4), ['WN1', 'L,Ha,RGB', 'galaxy', pinKey]);
+assert.ok(nativeDetected.some(row => row[0] === 'step' && row[1] === 'galaxy-9' && row[4] === '1'));
+const nativeUnchecked = nativeRows(evaluate('wnModuleWorkflow("check", "L,Ha,RGB", "galaxy-9", pin.key, false)'));
+assert.ok(nativeUnchecked.some(row => row[0] === 'step' && row[1] === 'galaxy-9' && row[4] === '0'),
+  'Manually cleared native checkmarks survive history refresh');
+assert.equal(evaluate('wnStepChecked(wnLoadProgress(pin.key), "galaxy-9")'), false,
+  'The fallback reads progress saved by the native process');
+assert.throws(() => evaluate('wnModuleWorkflow("check", "L,Ha,RGB", "galaxy-9", "other", true)'), /workflow changed/);
+assert.deepEqual(nativeRows(evaluate('wnModuleRecord("step", "step-id", "Hα %", "line 1\\n\\tline 2", "0")'))[0],
+  ['step', 'step-id', 'Hα %', 'line 1\n\tline 2', '0']);
+const nativeEmpty = nativeRows(evaluate('wnModuleWorkflow("refresh", "", "", "", false)'));
+assert.deepEqual(nativeEmpty[0], ['WN1', '', 'auto', '', '']);
+assert.ok(nativeEmpty.slice(1).every(row => row[0] === 'route'));
+const responseName = 'WorkflowNavigator-' + 'A'.repeat(24);
+const parameters = {wnModuleAction:'detect', wnModuleOutput:'/tmp/' + responseName + '.txt'};
+let response;
+context.Parameters = {has:key => key in parameters, getString:key => parameters[key]};
+context.File = {extractName:() => responseName, exists:() => true,
+  writeTextFile:(path, data) => { response = [path, data]; }};
+evaluate(read('WorkflowNavigatorEngine.js').replace(/^#.*$/gm, ''));
+assert.equal(response[0], parameters.wnModuleOutput);
+assert.deepEqual(nativeRows(response[1])[0], nativeDetected[0]);
+console.log('Workflow Navigator workspace, fallback pin, and module bridge tests passed.');

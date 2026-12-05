@@ -56,47 +56,51 @@ function wnLoadCustomLibrary()
    return library;
 }
 
-function WNWorkflowEditor( template )
+function wnCreateWorkflowEditor( template )
 {
-   this.__base__ = Dialog;
-   this.__base__();
-   this.windowTitle = template ? "Edit custom workflow" : "New custom workflow";
-   var owner = this;
-   this.steps = template ? wnValidateCustom( template ).steps : [];
-   this.index = -1;
+   var owner = new Dialog;
+   owner.captureStage = wnCaptureCustomStage;
+   owner.selectStage = wnSelectCustomStage;
+   owner.rebuild = wnRebuildCustomStages;
+   owner.addStage = wnAddCustomStage;
+   owner.removeStage = wnRemoveCustomStage;
+   owner.moveStage = wnMoveCustomStage;
+   owner.windowTitle = template ? "Edit custom workflow" : "New custom workflow";
+   owner.steps = template ? wnValidateCustom( template ).steps : [];
+   owner.index = -1;
 
-   this.nameEdit = new Edit( this );
-   this.nameEdit.text = template ? template.name : "";
-   var nameLabel = new Label( this );
+   owner.nameEdit = new Edit( owner );
+   owner.nameEdit.text = template ? template.name : "";
+   var nameLabel = new Label( owner );
    nameLabel.text = "Workflow name";
    var nameRow = new HorizontalSizer;
    nameRow.spacing = 6;
    nameRow.add( nameLabel );
-   nameRow.add( this.nameEdit, 100 );
+   nameRow.add( owner.nameEdit, 100 );
 
-   this.stageList = new TreeBox( this );
-   this.stageList.numberOfColumns = 1;
-   this.stageList.headerVisible = true;
-   this.stageList.setHeaderText( 0, "Stages" );
-   this.stageList.setMinSize( 260, 290 );
-   this.stageList.onCurrentNodeUpdated = function( node )
+   owner.stageList = new TreeBox( owner );
+   owner.stageList.numberOfColumns = 1;
+   owner.stageList.headerVisible = true;
+   owner.stageList.setHeaderText( 0, "Stages" );
+   owner.stageList.setMinSize( 260, 290 );
+   owner.stageList.onCurrentNodeUpdated = function( node )
    {
       if ( node && !owner.rebuilding ) owner.selectStage( node._wnIndex );
    };
 
-   this.titleEdit = new Edit( this );
-   this.detailEdit = new TextBox( this );
-   this.detailEdit.setMinSize( 400, 160 );
-   var titleLabel = new Label( this );
+   owner.titleEdit = new Edit( owner );
+   owner.detailEdit = new TextBox( owner );
+   owner.detailEdit.setMinSize( 400, 160 );
+   var titleLabel = new Label( owner );
    titleLabel.text = "Stage title";
-   var detailLabel = new Label( this );
+   var detailLabel = new Label( owner );
    detailLabel.text = "Instructions";
    var editor = new VerticalSizer;
    editor.spacing = 6;
    editor.add( titleLabel );
-   editor.add( this.titleEdit );
+   editor.add( owner.titleEdit );
    editor.add( detailLabel );
-   editor.add( this.detailEdit, 100 );
+   editor.add( owner.detailEdit, 100 );
 
    function button( label, handler )
    {
@@ -115,7 +119,7 @@ function WNWorkflowEditor( template )
 
    var body = new HorizontalSizer;
    body.spacing = 10;
-   body.add( this.stageList, 40 );
+   body.add( owner.stageList, 40 );
    body.add( editor, 60 );
    var footer = new HorizontalSizer;
    footer.spacing = 6;
@@ -132,20 +136,20 @@ function WNWorkflowEditor( template )
    } ) );
    footer.add( button( "Cancel", function(){ owner.cancel(); } ) );
 
-   this.sizer = new VerticalSizer;
-   this.sizer.margin = 10;
-   this.sizer.spacing = 8;
-   this.sizer.add( nameRow );
-   this.sizer.add( body, 100 );
-   this.sizer.add( tools );
-   this.sizer.add( footer );
-   if ( this.steps.length ) this.rebuild( 0 );
-   else this.addStage();
-   this.resize( 730, 430 );
+   owner.sizer = new VerticalSizer;
+   owner.sizer.margin = 10;
+   owner.sizer.spacing = 8;
+   owner.sizer.add( nameRow );
+   owner.sizer.add( body, 100 );
+   owner.sizer.add( tools );
+   owner.sizer.add( footer );
+   if ( owner.steps.length ) owner.rebuild( 0 );
+   else owner.addStage();
+   owner.resize( 730, 430 );
+   return owner;
 }
-WNWorkflowEditor.prototype = new Dialog;
 
-WNWorkflowEditor.prototype.captureStage = function()
+function wnCaptureCustomStage()
 {
    if ( this.index < 0 ) return;
    var step = this.steps[this.index];
@@ -153,9 +157,9 @@ WNWorkflowEditor.prototype.captureStage = function()
    step.detail = this.detailEdit.text;
    var node = this.stageList.child( this.index );
    if ( node ) node.setText( 0, (this.index + 1) + ". " + (step.title.trim() || "Untitled stage") );
-};
+}
 
-WNWorkflowEditor.prototype.selectStage = function( index )
+function wnSelectCustomStage( index )
 {
    if ( this.index == index ) return;
    this.captureStage();
@@ -164,9 +168,9 @@ WNWorkflowEditor.prototype.selectStage = function( index )
    this.titleEdit.text = step ? step.title : "";
    this.detailEdit.text = step ? step.detail : "";
    this.titleEdit.enabled = this.detailEdit.enabled = !!step;
-};
+}
 
-WNWorkflowEditor.prototype.rebuild = function( index )
+function wnRebuildCustomStages( index )
 {
    this.rebuilding = true;
    this.stageList.clear();
@@ -181,30 +185,106 @@ WNWorkflowEditor.prototype.rebuild = function( index )
    if ( index >= 0 ) this.stageList.currentNode = this.stageList.child( index );
    else this.titleEdit.enabled = this.detailEdit.enabled = false;
    this.rebuilding = false;
-};
+}
 
-WNWorkflowEditor.prototype.addStage = function()
+function wnAddCustomStage()
 {
    if ( this.steps.length >= WN_STEP_LIMIT ) return;
    this.captureStage();
    var index = this.index < 0 ? this.steps.length : this.index + 1;
    this.steps.splice( index, 0, wnStep( wnCustomId( "step-" ), "", "" ) );
    this.rebuild( index );
-};
+}
 
-WNWorkflowEditor.prototype.removeStage = function()
+function wnRemoveCustomStage()
 {
    if ( this.index < 0 ) return;
    var index = this.index;
    this.steps.splice( index, 1 );
    this.rebuild( Math.min( index, this.steps.length - 1 ) );
-};
+}
 
-WNWorkflowEditor.prototype.moveStage = function( offset )
+function wnMoveCustomStage( offset )
 {
    var index = this.index, next = index + offset;
    if ( index < 0 || next < 0 || next >= this.steps.length ) return;
    this.captureStage();
    this.steps.splice( next, 0, this.steps.splice( index, 1 )[0] );
    this.rebuild( next );
-};
+}
+
+function wnRoutes( library )
+{
+   return WN_ROUTES.concat( library.map( function( template )
+   { return [template.id, "Custom · " + template.name]; } ) );
+}
+
+function wnFindTemplate( library, route )
+{
+   for ( var i = 0; i < library.length; ++i )
+      if ( library[i].id == route ) return library[i];
+   return null;
+}
+
+function wnSaveTemplate( library, template )
+{
+   var replaced = false;
+   for ( var i = 0; i < library.length; ++i )
+      if ( library[i].id == template.id )
+      {
+         library[i] = template;
+         replaced = true;
+         break;
+      }
+   if ( !replaced ) library.push( template );
+   wnWrite( "customWorkflows", JSON.stringify( library ) );
+}
+
+function wnEditTemplate( template )
+{
+   var dialog = wnCreateWorkflowEditor( template );
+   if ( dialog.execute() && dialog.savedTemplate )
+   {
+      dialog.savedTemplate.id = template ? template.id : wnCustomId( "custom-" );
+      return dialog.savedTemplate;
+   }
+}
+
+function wnImportTemplate()
+{
+   var dialog = new OpenFileDialog;
+   dialog.caption = "Import Workflow Navigator JSON";
+   dialog.filters = [["Workflow JSON", ".json"]];
+   if ( !dialog.execute() ) return;
+   try
+   {
+      var path = dialog.fileName;
+      if ( new FileInfo( path ).size > 4*1024*1024 ) throw new Error( "Choose a workflow file smaller than 4 MB." );
+      var template = wnValidateCustom( JSON.parse( File.readTextFile( path ).replace( /^\uFEFF/, "" ) ) );
+      template.id = wnCustomId( "custom-" );
+      return template;
+   }
+   catch ( e ) { new MessageBox( String( e.message || e ), "Import workflow" ).execute(); }
+}
+
+function wnExportTemplate( template )
+{
+   if ( !template ) return;
+   var dialog = new SaveFileDialog;
+   dialog.caption = "Export Workflow Navigator JSON";
+   dialog.filters = [["Workflow JSON", ".json"]];
+   dialog.initialPath = (template.name.replace( /[^a-z0-9_-]+/gi, "-" ) || "workflow") + ".json";
+   dialog.overwritePrompt = true;
+   if ( !dialog.execute() ) return;
+   try
+   {
+      var path = dialog.fileName;
+      if ( !/\.json$/i.test( path ) )
+      {
+         path += ".json";
+         if ( File.exists( path ) ) throw new Error( "That JSON file already exists. Choose its full filename to replace it." );
+      }
+      File.writeTextFile( path, JSON.stringify( wnValidateCustom( template ), null, 2 ) + "\n" );
+   }
+   catch ( e ) { new MessageBox( String( e.message || e ), "Export workflow" ).execute(); }
+}

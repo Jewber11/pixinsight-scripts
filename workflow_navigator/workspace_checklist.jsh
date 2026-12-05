@@ -1,5 +1,4 @@
 /* A pinned checklist uses a native PixInsight image window and needs no live script. */
-var WN_PIN_PROPERTY = "WorkflowNavigator:Checklist";
 var WN_PIN_MODES = ["one", "three", "custom", "all"];
 var wnPinMinimumHeight = 0;
 
@@ -57,19 +56,6 @@ function wnFirstPinStep( pin, checkedStages )
    for ( var i = 0; i < pin.stages.length; ++i )
       if ( checkedStages.indexOf( pin.stages[i].id ) < 0 ) return i;
    return 0;
-}
-
-function wnReadPin( window )
-{
-   if ( !window || window.isNull ) return null;
-   try
-   {
-      var value = window.mainView.propertyValue( WN_PIN_PROPERTY );
-      var pin = value ? JSON.parse( String( value ) ) : null;
-      return pin && typeof pin.key == "string" && typeof pin.title == "string"
-         && Array.isArray( pin.stages ) && pin.stages.length ? pin : null;
-   }
-   catch ( e ) { return null; }
 }
 
 function wnPinWindow( key )
