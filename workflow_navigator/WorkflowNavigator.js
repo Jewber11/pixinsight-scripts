@@ -3,6 +3,7 @@
 #include <pjsr/TextAlign.jsh>
 #include "guide_data.jsh"
 #include "astrometry.jsh"
+#include "custom_workflows.jsh"
 
 #feature-id    Sam's Scripts > Workflow Navigator
 #feature-info  Interactive flowcharts and persistent checklists with stack detection, astrometric object identification, and manual workflow selection.
@@ -92,11 +93,16 @@ function wnExtractChannels( name )
 }
 function wnTarget( name )
 {
-   var tokens = wnTokens( name ), parts = [], i, t, u;
+   var clean = wnBase( name )
+      .replace( /(?:^|[ _.-])(?:exposure(?:time)?|exp)[ _=-]*\d+(?:[.,]\d+)?(?:ms|s(?:ec)?|m(?:in)?|h(?:r)?)?(?=$|[ _.-])/gi, "_" )
+      .replace( /(?:^|[ _.-])\d+(?:[.,]\d+)?\s*(?:ms|sec(?:onds?)?|s|min(?:utes?)?|m|hrs?|h)(?=$|[ _.-])/gi, "_" )
+      .replace( /(?:^|[ _.-])(?:bin(?:ning)?[ _=-]*\d+(?:[x×]\d+)?|\d+[x×]\d+(?:px)?|\d+frames?|[0-9]{4}-[0-9]{2}-[0-9]{2})(?=$|[ _.-])/gi, "_" )
+      .replace( /(?:^|[ _.-])(?:gain|offset|temp|width|height|subs)[ _=-]*-?\d+(?:[.,]\d+)?(?:px|c)?(?=$|[ _.-])/gi, "_" );
+   var tokens = wnTokens( clean ), parts = [], i, t, u;
    for ( i = 0; i < tokens.length; ++i )
    {
       t = tokens[i]; u = t.toUpperCase();
-      if ( wnChannel( t ) || /^(H|ALPHA|O|III|S|II|LRGB|SHO|HOO|HSO|HOS|ONESHOTCOLOR|ONECOLOR|MASTER|MASTERLIGHT|LIGHT|INTEGRATION|INTEGRATED|STACK|STACKED|DRIZZLE|DRIZZLED|CROP|GRAD|BXT|NXT|SXT|SPCC|LINEAR|FINAL|CAL|REGISTERED|REGISTER|REJECTION|WEIGHT|STARS|STARLESS|DUALBAND|DUO|DB|EXTREME|ENHANCE|RAW|EDIT|EDITED|PROCESS|PROCESSED|V[0-9]+)$/i.test( t ) ) continue;
+      if ( wnChannel( t ) || /^(H|ALPHA|O|III|S|II|LRGB|SHO|HOO|HSO|HOS|ONESHOTCOLOR|ONECOLOR|MASTER|MASTERLIGHT|LIGHT|FILTER|INTEGRATION|INTEGRATED|STACK|STACKED|DRIZZLE|DRIZZLED|CROP|GRAD|BXT|NXT|SXT|SPCC|LINEAR|FINAL|CAL|REGISTERED|REGISTER|REJECTION|WEIGHT|STARS|STARLESS|DUALBAND|DUO|DB|EXTREME|ENHANCE|RAW|EDIT|EDITED|PROCESS|PROCESSED|V[0-9]+)$/i.test( t ) ) continue;
       if ( /^(HA|HALPHA)(OIII|O3)?(LRGB|RGB)$/.test( u ) || /^(OSC|RGB)(DUALBAND|DUO|DB)$/.test( u ) ) continue;
       if ( /^[0-9]+(S|SEC|M|MIN|H|HR|X)$/i.test( t ) || /^\d{6,}$/.test( t ) || /^(19|20)\d{2}$/.test( t ) && (i == 0 || !/^(NGC|IC|M|SH2)$/i.test( tokens[i-1] )) ) continue;
       parts.push( t );
@@ -247,13 +253,13 @@ function wnColorSteps( kind, c )
    var rows = [
       wnStep( "color-1", "Inspect stacked masters", "Open each stack with STF. Check registration, gradients, halos, clipping, walking noise and integration artifacts. Keep the data linear." ),
       wnStep( "color-2", "Crop and align consistently", "Use one DynamicCrop instance for every master. Verify that all channels remain registered." ),
-      wnStep( "color-3", "Build the linear color image", c.OSC ? "Use the debayered, integrated OSC color stack as the broadband base." : "Use ChannelCombination for R, G and B, or the existing integrated RGB stack." ),
+      wnStep( "color-3", "Build linear RGB", c.OSC ? "Use the debayered, integrated OSC color stack as the broadband base. Keep any L and narrowband masters separate." : "Use ChannelCombination in RGB mode for R, G and B, or use the existing integrated RGB stack. Keep any L and narrowband masters separate." ),
       wnStep( "color-4", "Solve and correct gradients", "Run ImageSolver and flux calibration if using MGC. Inspect the gradient model; do not subtract real faint signal. Use GradientCorrection or conservative DBE when appropriate." ),
       wnStep( "color-5", "BXT Correct Only, then SPCC", "Run BlurXTerminator Correct Only before SpectrophotometricColorCalibration. Use valid astrometry and the correct filter/camera response data when available." ),
       wnStep( "color-6", "Main BXT on linear color", "Apply modest star and nonstellar sharpening. Inspect at full resolution for rings, hard edges and invented detail." ),
       wnStep( "color-7", "Separate stars", "Run StarXTerminator while linear with Generate Star Image on and Unscreen off. Keep the star layer for later recombination." ),
       wnStep( "color-8", "Denoise the starless image", "Run NoiseXTerminator after BXT. Preserve real low-frequency structure; inspect faint regions before accepting the result." ),
-      wnStep( "color-9", "Stretch in controlled GHS passes", "First pass reveals faint real signal. Reset GHS, then use a gentler midtone pass. Keep bright cores below clipping." ),
+      wnStep( "color-9", "Stretch RGB with GHS", "Start with RGB by itself. Use the first pass to reveal faint real signal. Reset GHS, then use a gentler midtone pass. Keep bright cores below clipping." ),
       wnStep( "color-10", "Build protection and faint-signal masks", "Use RangeSelection masks for bright structures and faint real signal. Smooth masks enough to avoid selecting background noise." ),
       wnStep( "color-11", "Blend a deep branch if useful", "Duplicate base and deep starless images. Push faint signal only on the deep branch, then blend through a bright-structure mask." ),
       wnStep( "color-12", "Apply restrained local contrast", "Use large-scale LHE for broad structure and small-scale LHE only where signal is reliable. Skip if edges become crunchy." ),
@@ -274,11 +280,67 @@ function wnColorSteps( kind, c )
    {
       rows[9].detail += " Make a confidence mask for faint coherent emission and protect bright filaments.";
    }
-   if ( c.Dual || c.Ha || c.OIII || c.SII )
+   return rows;
+}
+
+function wnAddBroadbandBranches( rows, c, guide )
+{
+   var rgbPreparation = guide == "galaxy" ? "galaxy-11" : guide == "dust" ? "dust-10" : "color-6";
+   var linearRGBReady = guide == "galaxy" ? "galaxy-14" : guide == "dust" ? "dust-13" : "color-8";
+   var blend = guide == "galaxy" ? "galaxy-23" : guide == "dust" ? "dust-23" : "color-12";
+   var combineId = guide == "galaxy" ? "galaxy-24" : guide == "dust" ? "dust-24" : "";
+   if ( combineId ) rows = wnDrop( rows, [combineId, "galaxy-25", "galaxy-26"] );
+
+   if ( guide != "galaxy" && c.L )
    {
-      wnInsertAfter( rows, "color-3", wnStep( "color-nb", "Extract and align emission channels", c.Dual ? "From the dual-band stack, extract H-alpha and OIII with your chosen channel-extraction method. Register both to the OSC base; inspect cross-talk and halos." : "Register the H-alpha/OIII/SII masters to the broadband base and inspect each separately. Keep narrowband channels linear until combination.", 1 ) );
-      wnInsertAfter( rows, "color-12", wnStep( "color-mix", "Blend emission into broadband", "Continuum-subtract H-alpha against the red broadband channel before adding it. Blend OIII only where its signal is coherent. Start with subtle masked contributions and inspect star color and background.", 1 ) );
+      wnInsertAfter( rows, rgbPreparation, wnStep( "l-prepare", "Process linear L separately",
+         "Keep the luminance master aligned and identically cropped. Inspect gradient models for real dust or halos. Apply conservative BlurXTerminator while linear, then NoiseXTerminator if needed. Match the RGB star treatment before the final merge.", 1 ) );
+      wnInsertAfter( rows, blend, wnStep( "l-stretch", "Stretch L separately",
+         "Use GHS on the standalone luminance image. Protect highlights and preserve the faint background. Use RGB as a tonal reference while setting the independent L stretch.", 1 ) );
+      blend = "l-stretch";
    }
+   if ( guide == "dust" )
+   {
+      for ( var d = 0; d < rows.length; ++d )
+         if ( /^dust-1[456]$/.test( rows[d].id ) ) rows[d].title += " on RGB";
+   }
+
+   var filters = [];
+   if ( c.Ha ) filters.push( ["Ha", "H-alpha", "red"] );
+   if ( c.OIII ) filters.push( ["OIII", "OIII", "green/blue continuum proxy"] );
+   if ( c.SII ) filters.push( ["SII", "SII", "red"] );
+   if ( filters.length )
+   {
+      wnInsertAfter( rows, linearRGBReady, wnStep( "nb-prepare", "Prepare linear emission masters",
+         (c.Dual ? "Extract separate H-alpha and OIII images from the dual-band stack first. " : "") +
+         "Use separate narrowband masters, not a finished combined color image. Register them to the linear RGB stack with StarAlignment as needed and match crop, background, and stellar PSF. Use ChannelExtraction in RGB mode on a saved, gradient-corrected, linear broadband clone with its stars intact. Use an independently calibrated continuum image if available.", 1 ) );
+      var branch = "nb-prepare";
+      for ( var i = 0; i < filters.length; ++i )
+      {
+         var filter = filters[i], id = filter[0].toLowerCase(), label = filter[1];
+         wnInsertAfter( rows, branch, wnStep( id + "-subtract", "Continuum-subtract " + label,
+            "On aligned linear data, use PixelMath with a matched " + filter[2] + " reference: " + filter[0] +
+            "_line = " + filter[0] + "_linear - k*(continuum - background) - nbBackground. Fit k with unsaturated field stars and check residuals before clipping or stretching. Use a calibrated green/blue mix for OIII if needed and fit each filter independently. Seti Astro Automatic Continuum Subtraction can also estimate the subtraction. If it outputs a nonlinear map, use that as the stretched branch.", 1 ) );
+         wnInsertAfter( rows, id + "-subtract", wnStep( id + "-stretch", "Stretch " + label + " separately",
+            "Inspect the continuum-subtracted " + label + " map for star residuals, halos, noise, and coherent emission. If the map is still linear, use a gentle GHS stretch on this map alone. Set its background close to zero while preserving real faint emission. Keep this branch separate from RGB and any L master.", 1 ) );
+         branch = id + "-stretch";
+      }
+
+      var red = c.Ha ? " + wHa*mHa*Ha_stretched" : "";
+      if ( c.SII ) red += " + wS*mS*SII_stretched";
+      var green = c.OIII ? " + wG*mO*OIII_stretched" : "";
+      var blue = c.OIII ? " + wB*mO*OIII_stretched" : "";
+      wnInsertAfter( rows, blend, wnStep( "nb-rgb-blend", "Blend emission into stretched RGB",
+         "Use PixelMath on the stretched RGB with separate expressions for R, G and B. Use the aligned, stretched emission maps and define the weights as PixelMath symbols. Use smooth signal masks mHa, mS or mO as image identifiers (or substitute 1 to test a global blend). Start with low weights, turn off Rescale, and keep headroom to avoid clipping. Compare with the original RGB for background tint, star color, and masked transitions.\n\n" +
+         "R: $T[0]" + red + "\nG: $T[1]" + green + "\nB: $T[2]" + blue +
+         (c.L ? "\n\nKeep this enhanced RGB as the color target for the later L* merge." : ""), 1 ) );
+      blend = "nb-rgb-blend";
+   }
+   if ( c.L || combineId )
+      wnInsertAfter( rows, blend, wnStep( "lab-combine", "Add stretched L in CIE L*a*b*",
+         "Extract a reference L* from the final RGB with ChannelExtraction in CIE L*a*b* and compare its background and highlights with the separately stretched L. Open ChannelCombination, select CIE L*a*b*, enable only L*, and select the stretched L as source. Apply to the existing RGB" +
+         (filters.length ? " that already contains the emission blend" : "") +
+         ". Leave a* and b* unchecked to retain that image's chrominance. To reduce the luminance contribution, use PixelMath to blend the stretched L with the extracted RGB L* before replacement. Inspect faint color and clipped highlights." ) );
    return rows;
 }
 function wnBuildWorkflow( group, objectType, route )
@@ -298,8 +360,7 @@ function wnBuildWorkflow( group, objectType, route )
             rows[gi].title = "Validate the linear RGB stack";
             rows[gi].detail = "The RGB/OSC stack is already combined. Keep it linear, verify alignment with L, and continue with astrometric solving and gradient correction.";
          }
-      if ( !c.Ha ) rows = wnDrop( rows, ["galaxy-25", "galaxy-26"] );
-      if ( c.OIII && family == "Galaxy / LRGB" ) wnInsertAfter( rows, c.Ha ? "galaxy-26" : "galaxy-24", wnStep( "galaxy-oiii", "Optional OIII enhancement", "Register OIII to the broadband image. Use a smooth emission mask and a restrained contribution to blue/green; keep broadband star color and background intact.", 1 ) );
+      rows = wnAddBroadbandBranches( rows, c, family == "Galaxy / LRGB" ? "galaxy" : "color" );
    }
    else if ( route == "dust" || !manual && kind == "Dust" && color && c.L )
    {
@@ -312,15 +373,16 @@ function wnBuildWorkflow( group, objectType, route )
             rows[di].title = "Validate the linear RGB stack";
             rows[di].detail = "The RGB/OSC stack is already combined. Keep it linear and align L separately before conservative gradient correction.";
          }
+      rows = wnAddBroadbandBranches( rows, c, family == "IFN / Dust / Reflection" ? "dust" : "color" );
    }
-   else if ( route == "sho" || !manual && c.SII && c.Ha && c.OIII && (emission || kind == "Unknown") )
+   else if ( route == "sho" || !manual && c.SII && c.Ha && c.OIII && (emission || kind == "Unknown") && !(c.L && color) )
    {
       rows = wnGuide( "sho" ); family = "SHO Emission Nebula";
       if ( !(c.SII && c.Ha && c.OIII) ) missing = "Check that SII, H-alpha and OIII are available before building SHO. Extract H-alpha and OIII first if using dual-band data.";
       if ( !(c.R && c.G && c.B) && !c.RGB && !c.OSC ) rows = wnDrop( rows, ["sho-22"] );
       else rows = wnDrop( rows, ["sho-23"] );
    }
-   else if ( route == "hoo" || !manual && c.Ha && c.OIII && (kind == "SNR" || !color || emission && !c.Dual) )
+   else if ( route == "hoo" || !manual && c.Ha && c.OIII && !color )
    {
       rows = wnGuide( "hoo" ); family = kind == "SNR" ? "HOO / Supernova Remnant" : "HOO Emission";
       if ( !(c.Ha && c.OIII) ) missing = "Provide H-alpha and OIII masters or a dual-band stack before building HOO.";
@@ -332,6 +394,8 @@ function wnBuildWorkflow( group, objectType, route )
    {
       rows = wnColorSteps( manual ? "Unknown" : kind, c );
       family = manual ? "Broadband / OSC" : kind == "Unknown" ? "Broadband / object unconfirmed" : kind + " / broadband";
+      if ( c.L && color ) family = manual || kind == "Unknown" ? "LRGB" : kind + " / LRGB";
+      rows = wnAddBroadbandBranches( rows, c, "color" );
       if ( !color ) missing = "Provide a broadband RGB or OSC stack, or R, G and B masters.";
    }
    else
@@ -350,7 +414,7 @@ function wnBuildWorkflow( group, objectType, route )
 }
 function wnProgressKey( group, workflow )
 {
-   return "progress/" + encodeURIComponent( group.key || wnTargetKey( group.target ) ) + "/" + wnCanonical( workflow.family );
+   return "progress/" + encodeURIComponent( group.key || wnTargetKey( group.target ) ) + "/" + (workflow.templateId || wnCanonical( workflow.family ));
 }
 function wnLoadProgress( key )
 {
@@ -364,6 +428,9 @@ function WorkflowNavigatorDialog()
    this.__base__();
    this.windowTitle = "Workflow Navigator";
    this.groups = [];
+   this.customWorkflows = wnLoadCustomLibrary();
+   this.workspaceTarget = { target:"Custom workspace", key:"workspace/custom", channels:{}, type:"Unknown", files:[], placeholder:true };
+   this.chartBoxes = [];
    this.group = null;
    this.workflow = null;
    this.progress = {};
@@ -371,7 +438,8 @@ function WorkflowNavigatorDialog()
    this.directory = wnRead( "directory" );
    this.status = new Label( this );
    this.status.text = "Scanning open images and saved project folder...";
-   this.status.minWidth = 900;
+   this.targetInfo = new Label( this );
+   this.targetInfo.useRichText = false;
 
    this.directoryEdit = new Edit( this );
    this.directoryEdit.text = this.directory;
@@ -407,15 +475,28 @@ function WorkflowNavigatorDialog()
    this.typeCombo.onItemSelected = function(){ this.dialog.renderWorkflow(); };
    this.routeCombo = new ComboBox( this );
    this.routeCombo.toolTip = "Choose a workflow directly. The override is saved for this target. Select Auto to return to the recommendation.";
-   for ( i = 0; i < WN_ROUTES.length; ++i ) this.routeCombo.addItem( WN_ROUTES[i][1] );
    this.routeCombo.onItemSelected = function( index )
    {
       var dialog = this.dialog;
-      if ( !dialog.group || dialog.restoringSelection || !WN_ROUTES[index] ) return;
-      wnWrite( "route/" + encodeURIComponent( dialog.group.key ), WN_ROUTES[index][0] );
-      dialog.renderWorkflow();
+      if ( !dialog.group || dialog.restoringSelection || !dialog.routes[index] ) return;
+      dialog.setRoute( dialog.routes[index][0] );
    };
-   this.workflowLabel = new Label( this ); this.workflowLabel.minWidth = 360;
+   this.workflowLabel = new Label( this );
+   var customNew = new PushButton( this ); customNew.text = "New custom";
+   customNew.onClick = function(){ this.dialog.editCustomWorkflow( false ); };
+   this.customEdit = new PushButton( this ); this.customEdit.text = "Edit custom";
+   this.customEdit.onClick = function(){ this.dialog.editCustomWorkflow( true ); };
+   var customImport = new PushButton( this ); customImport.text = "Import JSON";
+   customImport.onClick = function(){ this.dialog.importCustomWorkflow(); };
+   this.customExport = new PushButton( this ); this.customExport.text = "Export JSON";
+   this.customExport.onClick = function(){ this.dialog.exportCustomWorkflow(); };
+   var customRow = new HorizontalSizer;
+   customRow.spacing = 6;
+   customRow.add( this.workflowLabel, 100 );
+   customRow.add( customNew );
+   customRow.add( this.customEdit );
+   customRow.add( customImport );
+   customRow.add( this.customExport );
    var targetRow = new HorizontalSizer; targetRow.spacing = 7;
    var targetLabel = new Label( this ); targetLabel.text = "Target:";
    var typeLabel = new Label( this ); typeLabel.text = "Object:";
@@ -447,26 +528,37 @@ function WorkflowNavigatorDialog()
    this.catalogTimer.onTimeout = function(){ owner.identifyTarget(); };
 
    this.chart = new ScrollBox( this );
-   this.chart.setMinSize( 500, 420 );
+   this.chart.setMinSize( 320, 325 );
    this.chart.autoScroll = false;
+   this.chart.verticalTracking = true;
+   this.chart.hideScrollBars( true, false );
+   this.chart.onVerticalScrollPosUpdated = function(){ this.viewport.update(); };
+   this.chart.viewport.onMouseWheel = function( x, y, delta )
+   {
+      var chart = owner.chart;
+      chart.verticalScrollPosition = Math.max( 0, Math.min( chart.maxVerticalScrollPosition,
+         chart.verticalScrollPosition - (delta > 0 ? 1 : -1)*Math.max( 34, Math.round( Math.abs( delta )/2 )) ) );
+      return true;
+   };
    this.chart.viewport.backgroundColor = 0xFF17212B;
    this.chart.viewport.onPaint = function(){ owner.paintChart(); };
    this.chart.viewport.onMousePress = function( x, y, button ) { return owner.clickChart( x, y, button ); };
    this.chart.viewport.onResize = function(){ owner.updateChartRange(); };
    this.checklist = new TreeBox( this );
-   this.checklist.setMinSize( 430, 420 );
+   this.checklist.setMinSize( 330, 325 );
    this.checklist.numberOfColumns = 1;
    this.checklist.headerVisible = true;
    this.checklist.setHeaderText( 0, "Checklist — check each completed stage" );
    this.checklist.onNodeClicked = function( node )
    {
       if ( !node ) return;
-      this.dialog.selectStep( node._wnIndex );
+      this.dialog.selectStep( node._wnIndex, true );
    };
    this.checklist.onNodeUpdated = function( node )
    {
-      if ( !node || !this.dialog.workflow ) return;
+      if ( !node || !this.dialog.workflow || this.dialog.buildingChecklist ) return;
       var step = this.dialog.workflow.steps[node._wnIndex];
+      if ( !step ) return;
       this.dialog.progress[step.id] = node.checked;
       this.dialog.saveProgress(); this.dialog.updateCount(); this.dialog.chart.viewport.update();
    };
@@ -480,8 +572,8 @@ function WorkflowNavigatorDialog()
    close.onClick = function(){ this.dialog.ok(); };
    var foot = new HorizontalSizer; foot.addStretch(); foot.add( close );
    this.sizer = new VerticalSizer; this.sizer.margin = 10; this.sizer.spacing = 7;
-   this.sizer.add( folderRow ); this.sizer.add( targetRow ); this.sizer.add( catalogRow );
-   this.sizer.add( this.workflowLabel ); this.sizer.add( this.status );
+   this.sizer.add( folderRow ); this.sizer.add( targetRow ); this.sizer.add( this.targetInfo ); this.sizer.add( catalogRow );
+   this.sizer.add( customRow ); this.sizer.add( this.status );
    this.sizer.add( center, 100 ); this.sizer.add( this.detailTitle ); this.sizer.add( this.detail ); this.sizer.add( foot );
    this.resize( 1090, 800 );
    this.scan();
@@ -505,22 +597,18 @@ WorkflowNavigatorDialog.prototype.scan = function()
    for ( var i = 0; i < this.groups.length; ++i )
    {
       var item = this.groups[i];
-      var name = item.target == "Untitled target" ? item.files[0].name : item.target;
-      this.targetCombo.addItem( wnShort( name, 40 ) + "  [" + wnCombination( item.channels ) + "]" );
+      this.targetCombo.addItem( wnShort( item.target, 42 ) + "  [" + wnCombination( item.channels ) + "]" );
    }
    if ( !this.groups.length )
    {
-      this.group = null; this.workflow = null; this.checklist.clear(); this.chart.viewport.update();
-      this.catalogTimer.stop();
-      this.catalogLabel.text = "";
-      this.routeCombo.enabled = this.typeCombo.enabled = false;
+      this.targetCombo.addItem( this.workspaceTarget.target );
+      this.targetCombo.currentItem = 0;
+      this.targetCombo.enabled = false;
       this.restoringSelection = false;
-      this.workflowLabel.text = "No stacks detected";
-      this.status.text = "Open stacked masters or select a folder, then Rescan. Filenames should include a target and channel.";
-      this.detail.text = "Examples: M31_L_integration.xisf, M31_R_masterLight.xisf, Veil_Ha_stack.xisf, Rosette_OSC_stack.xisf.";
+      this.chooseTarget( 0 );
       return;
    }
-   this.routeCombo.enabled = this.typeCombo.enabled = true;
+   this.targetCombo.enabled = true;
    var index = 0;
    for ( i = 0; i < this.groups.length; ++i )
    {
@@ -535,14 +623,12 @@ WorkflowNavigatorDialog.prototype.scan = function()
 };
 WorkflowNavigatorDialog.prototype.chooseTarget = function( index )
 {
-   if ( this.restoringSelection || index < 0 || index >= this.groups.length ) return;
-   this.group = this.groups[index];
+   if ( this.restoringSelection || index < 0 || (this.groups.length && index >= this.groups.length) ) return;
+   this.group = this.groups[index] || this.workspaceTarget;
    this.restoringSelection = true;
    this.typeCombo.currentItem = 0;
-   var saved = wnRead( "route/" + encodeURIComponent( this.group.key ) );
-   var routeIndex = WN_ROUTES.map( function( entry ){ return entry[0]; } ).indexOf( saved );
-   this.routeCombo.currentItem = Math.max( 0, routeIndex );
    this.restoringSelection = false;
+   this.refreshRoutes( wnRead( "route/" + encodeURIComponent( this.group.key ) ) );
    this.renderWorkflow();
    this.queueCatalog();
 };
@@ -550,7 +636,11 @@ WorkflowNavigatorDialog.prototype.queueCatalog = function()
 {
    this.catalogTimer.stop();
    this.catalogLabel.toolTip = "";
-   if ( !this.group ) return;
+   if ( !this.group || this.group.placeholder )
+   {
+      this.catalogLabel.text = "";
+      return;
+   }
    if ( !this.catalogCheck.checked )
       this.catalogLabel.text = "Using filenames and channels";
    else
@@ -592,7 +682,12 @@ WorkflowNavigatorDialog.prototype.identifyTarget = function()
    else
    {
       var candidate = result.match;
-      if ( !result.ambiguous ) group.catalogKind = candidate.kind;
+      if ( !result.ambiguous )
+      {
+         group.catalogKind = candidate.kind;
+         if ( group.target == "Untitled target" )
+            this.targetCombo.setItemText( this.targetCombo.currentItem, wnShort( candidate.name, 42 ) + "  [" + wnCombination( group.channels ) + "]" );
+      }
       var description = candidate.description || candidate.kind;
       this.catalogLabel.text = wnShort( (result.ambiguous ? "Ambiguous field · possible match " : "SIMBAD · ")
          + candidate.name + " (" + description + ")", 115 );
@@ -600,15 +695,139 @@ WorkflowNavigatorDialog.prototype.identifyTarget = function()
    }
    this.renderWorkflow();
 };
+WorkflowNavigatorDialog.prototype.refreshRoutes = function( selected )
+{
+   this.restoringSelection = true;
+   this.routes = this.group.placeholder ? [["auto", "Choose a custom workflow"]] : WN_ROUTES.slice();
+   for ( var i = 0; i < this.customWorkflows.length; ++i )
+   {
+      var template = this.customWorkflows[i];
+      this.routes.push( [template.id, "Custom · " + template.name] );
+   }
+   this.routeCombo.clear();
+   for ( i = 0; i < this.routes.length; ++i )
+      this.routeCombo.addItem( wnShort( this.routes[i][1], 65 ) );
+   this.routeCombo.enabled = this.routes.length > 1;
+   var index = this.routes.map( function( route ){ return route[0]; } ).indexOf( selected );
+   this.routeCombo.currentItem = Math.max( 0, index );
+   this.restoringSelection = false;
+};
+
+WorkflowNavigatorDialog.prototype.setRoute = function( route )
+{
+   wnWrite( "route/" + encodeURIComponent( this.group.key ), route );
+   this.renderWorkflow();
+};
+
+WorkflowNavigatorDialog.prototype.selectedTemplate = function()
+{
+   var route = this.routes[this.routeCombo.currentItem];
+   if ( route )
+      for ( var i = 0; i < this.customWorkflows.length; ++i )
+         if ( this.customWorkflows[i].id == route[0] ) return this.customWorkflows[i];
+   return null;
+};
+
+WorkflowNavigatorDialog.prototype.saveCustomWorkflow = function( template )
+{
+   var replaced = false;
+   for ( var i = 0; i < this.customWorkflows.length; ++i )
+      if ( this.customWorkflows[i].id == template.id )
+      {
+         this.customWorkflows[i] = template;
+         replaced = true;
+         break;
+      }
+   if ( !replaced ) this.customWorkflows.push( template );
+   wnWrite( "customWorkflows", JSON.stringify( this.customWorkflows ) );
+   this.refreshRoutes( template.id );
+   this.setRoute( template.id );
+};
+
+WorkflowNavigatorDialog.prototype.editCustomWorkflow = function( edit )
+{
+   var template = edit ? this.selectedTemplate() : null;
+   if ( edit && !template ) return;
+   var dialog = new WNWorkflowEditor( template );
+   if ( dialog.execute() && dialog.savedTemplate )
+   {
+      dialog.savedTemplate.id = template ? template.id : wnCustomId( "custom-" );
+      this.saveCustomWorkflow( dialog.savedTemplate );
+   }
+};
+
+WorkflowNavigatorDialog.prototype.importCustomWorkflow = function()
+{
+   var dialog = new OpenFileDialog;
+   dialog.caption = "Import Workflow Navigator JSON";
+   dialog.filters = [["Workflow JSON", ".json"]];
+   if ( !dialog.execute() ) return;
+   try
+   {
+      var path = dialog.fileName;
+      if ( new FileInfo( path ).size > 4*1024*1024 ) throw new Error( "Choose a workflow file smaller than 4 MB." );
+      var template = wnValidateCustom( JSON.parse( File.readTextFile( path ).replace( /^\uFEFF/, "" ) ) );
+      template.id = wnCustomId( "custom-" );
+      this.saveCustomWorkflow( template );
+   }
+   catch ( e ) { new MessageBox( String( e.message || e ), "Import workflow" ).execute(); }
+};
+
+WorkflowNavigatorDialog.prototype.exportCustomWorkflow = function()
+{
+   var template = this.selectedTemplate();
+   if ( !template ) return;
+   var dialog = new SaveFileDialog;
+   dialog.caption = "Export Workflow Navigator JSON";
+   dialog.filters = [["Workflow JSON", ".json"]];
+   dialog.initialPath = (template.name.replace( /[^a-z0-9_-]+/gi, "-" ) || "workflow") + ".json";
+   dialog.overwritePrompt = true;
+   if ( !dialog.execute() ) return;
+   try
+   {
+      var path = dialog.fileName;
+      if ( !/\.json$/i.test( path ) )
+      {
+         path += ".json";
+         if ( File.exists( path ) ) throw new Error( "That JSON file already exists. Choose its full filename to replace it." );
+      }
+      File.writeTextFile( path, JSON.stringify( wnValidateCustom( template ), null, 2 ) + "\n" );
+   }
+   catch ( e ) { new MessageBox( String( e.message || e ), "Export workflow" ).execute(); }
+};
+
 WorkflowNavigatorDialog.prototype.renderWorkflow = function()
 {
    if ( !this.group || this.restoringSelection ) return;
    var type = WN_TYPES[this.typeCombo.currentItem] || "Auto";
-   var route = (WN_ROUTES[this.routeCombo.currentItem] || WN_ROUTES[0])[0];
-   this.workflow = wnBuildWorkflow( this.group, type, route );
+   var route = (this.routes[this.routeCombo.currentItem] || WN_ROUTES[0])[0];
+   var template = this.selectedTemplate();
+   this.customEdit.enabled = this.customExport.enabled = !!template;
+   this.typeCombo.enabled = !this.group.placeholder && !template;
+   if ( template )
+   {
+      this.workflow = { family:template.name, templateId:template.id,
+         kind:type == "Auto" ? this.group.catalogKind || this.group.type : type,
+         combo:wnCombination( this.group.channels ), steps:template.steps };
+   }
+   else if ( this.group.placeholder )
+   {
+      this.workflow = null;
+      this.checklist.clear();
+      this.updateChartRange();
+      this.workflowLabel.text = "No workflow selected";
+      this.targetInfo.text = "No source stacks";
+      this.status.text = "Open stacked images, or create or import a custom workflow.";
+      this.detailTitle.text = "Stage instructions";
+      this.detail.text = "";
+      return;
+   }
+   else
+      this.workflow = wnBuildWorkflow( this.group, type, route );
    this.progressKey = wnProgressKey( this.group, this.workflow );
    this.progress = wnLoadProgress( this.progressKey );
-   this.workflowLabel.text = (route == "auto" ? "" : "Manual · ") + this.workflow.family + "  |  " + this.workflow.combo;
+   this.workflowLabel.text = (template ? "Custom · " : route == "auto" ? "" : "Manual · ") + this.workflow.family;
+   this.buildingChecklist = true;
    this.checklist.clear();
    for ( var i = 0; i < this.workflow.steps.length; ++i )
    {
@@ -616,6 +835,7 @@ WorkflowNavigatorDialog.prototype.renderWorkflow = function()
       n._wnIndex = i; n.checkable = true; n.checked = !!this.progress[s.id];
       n.setText( 0, (i + 1) + ". " + s.title );
    }
+   this.buildingChecklist = false;
    this.updateChartRange();
    this.chart.verticalScrollPosition = 0;
    this.selectStep( 0 );
@@ -625,20 +845,54 @@ WorkflowNavigatorDialog.prototype.saveProgress = function()
 {
    wnWrite( this.progressKey, JSON.stringify( this.progress ) );
 };
+function wnChartLines( font, title, maxWidth )
+{
+   var lines = [], remaining = title;
+   while ( remaining )
+   {
+      var length = remaining.length;
+      while ( length > 1 && font.width( remaining.slice( 0, length ) ) > maxWidth ) --length;
+      if ( length < remaining.length )
+      {
+         var space = remaining.lastIndexOf( " ", length );
+         if ( space > 0 ) length = space;
+      }
+      lines.push( remaining.slice( 0, length ) );
+      remaining = remaining.slice( length ).trim();
+   }
+   return lines;
+}
+
 WorkflowNavigatorDialog.prototype.updateChartRange = function()
 {
-   if ( this.workflow )
-      this.chart.setVerticalScrollRange( 0, Math.max( 0, this.workflow.steps.length * 68 + 25 - this.chart.viewport.height ) );
+   var v = this.chart.viewport, font = v.font, rows = this.workflow ? this.workflow.steps : [];
+   var y = 11, boxes = [];
+   for ( var i = 0; i < rows.length; ++i )
+   {
+      var x = rows[i].lane ? 40 : 14;
+      var lines = wnChartLines( font, (i + 1) + ". " + rows[i].title, Math.max( 80, v.width - x - 55 ) );
+      var width = 0;
+      for ( var j = 0; j < lines.length; ++j ) width = Math.max( width, font.width( lines[j] ) );
+      var h = lines.length*font.height + 12;
+      boxes.push( { x:x, y:y, width:width + 39, height:h, lines:lines } );
+      y += h + 14;
+   }
+   this.chartBoxes = boxes;
+   this.chart.setVerticalScrollRange( 0, Math.max( 0, y - v.height ) );
+   v.update();
 };
+
 WorkflowNavigatorDialog.prototype.updateCount = function()
 {
    var done = 0, s = this.workflow.steps;
    for ( var i = 0; i < s.length; ++i ) if ( this.progress[s[i].id] ) ++done;
    var ch = wnChannelList( this.group.channels ).join( ", " );
-   this.status.text = this.group.target + "  |  Detected: " + ch + "  |  Object: " + this.workflow.kind +
-      "  |  " + done + "/" + s.length + " complete  |  " + this.group.files.length + " source image(s)";
+   var count = this.group.files.length;
+   this.targetInfo.text = (ch ? "Channels   " + ch + "   ·   " : "") + count + (count == 1 ? " source stack" : " source stacks");
+   this.status.text = (this.group.placeholder ? "" : "Object   " + this.workflow.kind + "   ·   ") +
+      done + "/" + s.length + " complete";
 };
-WorkflowNavigatorDialog.prototype.selectStep = function( index )
+WorkflowNavigatorDialog.prototype.selectStep = function( index, reveal )
 {
    if ( !this.workflow || index < 0 || index >= this.workflow.steps.length ) return;
    this.selected = index;
@@ -646,51 +900,80 @@ WorkflowNavigatorDialog.prototype.selectStep = function( index )
    this.detailTitle.text = (index + 1) + ". " + s.title;
    this.detail.text = s.detail;
    var node = this.checklist.child( index );
-   if ( node ) this.checklist.currentNode = node;
+   if ( node )
+   {
+      this.checklist.currentNode = node;
+   }
+   var card = this.chartBoxes[index];
+   if ( reveal && card )
+   {
+      var top = this.chart.verticalScrollPosition, height = this.chart.viewport.height;
+      if ( card.y < top ) this.chart.verticalScrollPosition = Math.max( 0, card.y - 6 );
+      else if ( card.y + card.height > top + height )
+         this.chart.verticalScrollPosition = card.y + card.height - height + 6;
+   }
    this.chart.viewport.update();
 };
 WorkflowNavigatorDialog.prototype.clickChart = function( x, y, button )
 {
-   if ( !this.workflow ) return false;
-   var index = Math.floor( (y + this.chart.verticalScrollPosition - 20) / 68 );
-   if ( index < 0 || index >= this.workflow.steps.length ) return false;
-   var s = this.workflow.steps[index], left = s.lane ? 72 : 22;
-   if ( x < left || x > left + 430 ) return false;
-   this.selectStep( index );
-   if ( x < left + 39 )
+   if ( !this.workflow || button != 1 ) return false;
+   var chartY = y + this.chart.verticalScrollPosition;
+   for ( var i = 0; i < this.chartBoxes.length; ++i )
    {
-      this.progress[s.id] = !this.progress[s.id];
-      this.checklist.child( index ).checked = !!this.progress[s.id];
-      this.saveProgress(); this.updateCount(); this.chart.viewport.update();
+      var card = this.chartBoxes[i];
+      if ( x < card.x || x > card.x + card.width || chartY < card.y || chartY > card.y + card.height )
+         continue;
+      this.selectStep( i );
+      if ( x < card.x + 24 )
+      {
+         var step = this.workflow.steps[i];
+         this.progress[step.id] = !this.progress[step.id];
+         this.checklist.child( i ).checked = !!this.progress[step.id];
+         this.saveProgress();
+         this.updateCount();
+         this.chart.viewport.update();
+      }
+      return true;
    }
-   return true;
+   return false;
 };
+
 WorkflowNavigatorDialog.prototype.paintChart = function()
 {
    var v = this.chart.viewport, g = new Graphics( v );
    g.fillRect( 0, 0, v.width, v.height, new Brush( 0xFF17212B ) );
    if ( !this.workflow ) { g.end(); return; }
-   var scroll = this.chart.verticalScrollPosition, steps = this.workflow.steps;
-   for ( var i = 0; i < steps.length; ++i )
+   var scroll = this.chart.verticalScrollPosition, font = v.font;
+   g.font = font;
+   for ( var i = 0; i < this.chartBoxes.length; ++i )
    {
-      var s = steps[i], y = 20 + i * 68 - scroll;
-      if ( y < -70 || y > v.height + 10 ) continue;
-      var x = s.lane ? 72 : 22, w = Math.min( 430, v.width - x - 14 );
+      var card = this.chartBoxes[i], y = card.y - scroll;
+      if ( y + card.height < 0 || y > v.height + 14 ) continue;
+      var x = card.x, w = card.width;
       if ( i > 0 )
       {
-         var px = steps[i-1].lane ? 72 : 22;
-         g.pen = new Pen( 0xFF6F879A, 2 );
-         g.drawLine( px + 215, y - 18, x + 215, y );
-         g.drawLine( x + 210, y - 6, x + 215, y );
-         g.drawLine( x + 220, y - 6, x + 215, y );
+         var previous = this.chartBoxes[i - 1], start = previous.x + 16, end = x + 16;
+         g.pen = new Pen( 0xFF6F879A, 1 );
+         g.drawLine( start, y-14, start, y-8 );
+         g.drawLine( start, y-8, end, y-8 );
+         g.drawLine( end, y-8, end, y );
+         g.drawLine( end-3, y-4, end, y );
+         g.drawLine( end+3, y-4, end, y );
       }
-      var done = !!this.progress[s.id], chosen = i == this.selected;
-      g.fillRect( x, y, x + w, y + 49, new Brush( chosen ? 0xFF2E5F80 : done ? 0xFF244B45 : 0xFF263746 ) );
-      g.pen = new Pen( chosen ? 0xFF75C8F2 : done ? 0xFF78CC9A : 0xFF496479, 2 );
-      g.drawRect( x, y, x + w, y + 49 );
+      var done = !!this.progress[this.workflow.steps[i].id], chosen = i == this.selected;
+      g.fillRect( x, y, x+w, y+card.height, new Brush( chosen ? 0xFF2E5F80 : done ? 0xFF244B45 : 0xFF263746 ) );
+      g.pen = new Pen( chosen ? 0xFF75C8F2 : done ? 0xFF78CC9A : 0xFF496479, 1 );
+      g.drawRect( x, y, x+w, y+card.height );
       g.pen = new Pen( 0xFFE8F1F6 );
-      g.drawText( x + 13, y + 30, done ? "[x]" : "[ ]" );
-      g.drawText( x + 52, y + 30, (i + 1) + ". " + wnShort( s.title, 43 ) );
+      var checkY = y + Math.round( (card.height - 10)/2 );
+      g.drawRect( x+8, checkY, x+18, checkY+10 );
+      if ( done )
+      {
+         g.drawLine( x+10, checkY+5, x+13, checkY+8 );
+         g.drawLine( x+13, checkY+8, x+17, checkY+2 );
+      }
+      for ( var j = 0; j < card.lines.length; ++j )
+         g.drawText( x+27, y+6+font.ascent+j*font.height, card.lines[j] );
    }
    g.end();
 };

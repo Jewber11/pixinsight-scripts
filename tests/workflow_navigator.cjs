@@ -2,12 +2,13 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const guide = fs.readFileSync('workflow_navigator/guide_data.jsh', 'utf8');
+const customs = fs.readFileSync('workflow_navigator/custom_workflows.jsh', 'utf8').split('function WNWorkflowEditor')[0];
 const astrometry = fs.readFileSync('workflow_navigator/astrometry.jsh', 'utf8');
 const script = fs.readFileSync('workflow_navigator/WorkflowNavigator.js', 'utf8')
   .split('function WorkflowNavigatorDialog()')[0]
   .split('\n').filter(line => !line.startsWith('#')).join('\n');
 const context = vm.createContext({ console });
-vm.runInContext(guide + '\n' + astrometry + '\n' + script, context);
+vm.runInContext(guide + '\n' + astrometry + '\n' + customs + '\n' + script, context);
 const evalIn = code => vm.runInContext(code, context);
 function workflow(names, objectType='Auto') {
   context._names = names;
@@ -38,7 +39,7 @@ check(['Rosette_SII_stack.xisf','Rosette_Ha_stack.xisf','Rosette_OIII_stack.xisf
 check(['Rosette_SII_stack.xisf','Rosette_Ha_stack.xisf','Rosette_OIII_stack.xisf','Rosette_RGB_stack.xisf'], 'Emission', 'SHO + RGB stars', /SHO/, 25);
 check(['Veil_Ha_stack.xisf','Veil_OIII_stack.xisf'], 'SNR', 'HOO', /HOO/, 25);
 check(['Veil_H-alpha_stack.xisf','Veil_O-III_stack.xisf'], 'SNR', 'HOO', /HOO/, 25);
-check(['Veil_Ha_stack.xisf','Veil_OIII_stack.xisf','Veil_RGB_stack.xisf'], 'SNR', 'HaOIIIRGB', /HOO/, 25);
+check(['Veil_Ha_stack.xisf','Veil_OIII_stack.xisf','Veil_RGB_stack.xisf'], 'SNR', 'HaOIIIRGB', /broadband/, 19);
 check(['Rosette_OSC_stack.xisf','Rosette_DualBand_stack.xisf'], 'Emission', 'OSC + dual band', /Emission/, 15);
 check(['NGC_7000_OSC_L-eXtreme_stack.xisf'], 'Emission', 'OSC + dual band', /Emission/, 15);
 check(['Rosette_DualBand_stack.xisf'], 'Emission', 'Dual-band HOO', /HOO/, 25);
@@ -46,6 +47,34 @@ check(['M31_HaRGB_stack.xisf'], 'Galaxy', 'HaRGB', /Galaxy/, 15);
 check(['M31_HaOIIIRGB_stack.xisf'], 'Galaxy', 'HaOIIIRGB', /Galaxy/, 15);
 check(['M78_L_stack.xisf','M78_R_stack.xisf','M78_G_stack.xisf','M78_B_stack.xisf'], 'Dust', 'LRGB', /Dust/, 30);
 check(['UnknownTarget_RGB_stack.xisf'], 'Unknown', 'RGB', /unconfirmed/, 14);
+function checkOrder(names, ids) {
+  const result = workflow(names);
+  const steps = Array.from(result.steps, step => step.id);
+  let last = -1;
+  for (const id of ids) {
+    const index = steps.indexOf(id);
+    assert.ok(index > last, `${names[0]}: ${id} is missing or out of order`);
+    last = index;
+  }
+  return result;
+}
+checkOrder(['M31_LRGB_stack.xisf'], ['galaxy-4','galaxy-15','galaxy-17','lab-combine']);
+checkOrder(['M78_LRGB_stack.xisf'], ['dust-4','dust-14','l-stretch','lab-combine']);
+checkOrder(['Unknown_LRGB_stack.xisf'], ['color-3','color-9','l-stretch','lab-combine']);
+const mixed = checkOrder(['M31_HaOIIILRGB_stack.xisf'],
+  ['galaxy-4','ha-subtract','ha-stretch','oiii-subtract','oiii-stretch','galaxy-15','galaxy-17','nb-rgb-blend','lab-combine']);
+assert.match(mixed.steps.find(step => step.id === 'lab-combine').detail, /enable only L\*/);
+assert.ok(!mixed.steps.some(step => ['galaxy-24','galaxy-25','galaxy-26'].includes(step.id)));
+checkOrder(['M31_HaRGB_stack.xisf'], ['color-3','ha-subtract','ha-stretch','color-9','nb-rgb-blend']);
+checkOrder(['M42_HaOIIIRGB_stack.xisf'], ['color-3','ha-subtract','ha-stretch','oiii-subtract','oiii-stretch','nb-rgb-blend']);
+assert.equal(evalIn('wnTarget("NGC_7000_Ha_masterLight_EXPOSURE-300.00s_BIN-1_6248x4176_Gain-100_Offset-50.xisf")'), 'NGC 7000');
+assert.equal(evalIn('wnTarget("Sh_2-240_OIII_900s_2x2_9576x6388_stack.fits")'), 'Sh 2 240');
+context.template = {format:'WorkflowNavigator',version:1,name:'Custom test',
+  steps:[{id:'step-a',title:'Inspect',detail:'Use STF',lane:0},{id:'step-b',title:'Stretch',detail:'Use GHS',lane:1}]};
+assert.deepEqual(JSON.parse(JSON.stringify(evalIn('wnValidateCustom(JSON.parse(JSON.stringify(template)))'))), context.template);
+assert.throws(() => evalIn('wnValidateCustom({format:"WorkflowNavigator",version:1,name:"Empty",steps:[]})'), /needs 1/);
+assert.equal(evalIn('wnProgressKey({key:"m31"},{templateId:"custom-test",family:"Name one"})'),
+  evalIn('wnProgressKey({key:"m31"},{templateId:"custom-test",family:"Renamed"})'));
 assert.equal(evalIn('wnIsStack("M31_R_masterLight.xisf")'), true);
 assert.equal(evalIn('wnIsStack("M31_R_cal.fits")'), false);
 assert.equal(evalIn('wnTarget("M31_HaOIIILRGB_master.xisf")'), 'M31');
