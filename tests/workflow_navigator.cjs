@@ -4,11 +4,13 @@ const vm = require('node:vm');
 const guide = fs.readFileSync('workflow_navigator/guide_data.jsh', 'utf8');
 const customs = fs.readFileSync('workflow_navigator/custom_workflows.jsh', 'utf8').split('function WNWorkflowEditor')[0];
 const astrometry = fs.readFileSync('workflow_navigator/astrometry.jsh', 'utf8');
+const workspace = fs.readFileSync('workflow_navigator/workspace_checklist.jsh', 'utf8')
+  .split('function WNPinnedChecklistDialog')[0];
 const script = fs.readFileSync('workflow_navigator/WorkflowNavigator.js', 'utf8')
   .split('function WorkflowNavigatorDialog()')[0]
   .split('\n').filter(line => !line.startsWith('#')).join('\n');
 const context = vm.createContext({ console });
-vm.runInContext(guide + '\n' + astrometry + '\n' + customs + '\n' + script, context);
+vm.runInContext(guide + '\n' + astrometry + '\n' + customs + '\n' + workspace + '\n' + script, context);
 const evalIn = code => vm.runInContext(code, context);
 function workflow(names, objectType='Auto') {
   context._names = names;
@@ -134,4 +136,19 @@ assert.equal(evalIn('wnBuildWorkflow(manualGroup,"Auto","galaxy").steps[0].id'),
 assert.equal(evalIn('wnBuildWorkflow(manualGroup,"Auto","broadband").family'), 'Broadband / OSC');
 assert.equal(evalIn('wnBuildWorkflow(manualGroup,"Auto","dust").family'), 'IFN / Dust / Reflection');
 assert.equal(evalIn('wnBuildWorkflow(manualGroup,"Auto","auto").kind'), 'Planetary nebula');
+context.workspaceGroups = [
+  {key:'m31',files:[{window:{mainView:{id:'M31_L'}}}]},
+  {key:'m51',files:[{window:{mainView:{id:'M51_Ha'}}}]}
+];
+assert.equal(evalIn('wnWorkspaceGroupIndex(workspaceGroups,"M51_Ha","m31")'), 1);
+assert.equal(evalIn('wnWorkspaceGroupIndex(workspaceGroups,"unrelated","m51")'), 1);
+context.pin = {key:'progress/m31/lrgb',title:'Galaxy / LRGB',target:'M31',combo:'HaLRGB',
+  stages:[{id:'ha',title:'Prepare Ha',detail:'Start from linear stacks'}]};
+context.pinView = {isNull:false,mainView:{isNull:false,id:'Checklist_m31',image:{isColor:true},
+  propertyValue:id => id === 'WorkflowNavigator:Checklist' ? JSON.stringify(context.pin) : null}};
+assert.equal(evalIn('wnReadPin(pinView).key'), context.pin.key);
+context.ImageWindow.windows.push(context.pinView);
+assert.equal(evalIn('wnPinWindow("progress/m31/lrgb").mainView.id'), 'Checklist_m31');
+assert.equal(evalIn('wnCollect("").length'), 1, 'Pinned card must not become a source image');
+assert.equal(evalIn('wnReadPin(null)'), null);
 console.log('Workflow Navigator classifier and workflow tests passed.');

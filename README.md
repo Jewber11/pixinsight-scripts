@@ -1,6 +1,6 @@
 # Personal PixInsight scripts
 
-`build-pixinsight-repository.sh` packages the `.js` scripts and their `.jsh` includes.
+`build-pixinsight-repository.sh` packages the scripts and their includes.
 Directory layout stays intact inside `src/scripts`.
 
 Build after adding or changing scripts:
@@ -30,7 +30,7 @@ Every script needs a `#feature-id` directive to appear in the Script menu.
 
 ## Workflow Navigator
 
-Run `Script > Sam's Scripts > Workflow Navigator`. It scans open PixInsight images on launch. Select a project folder to also scan stacked or integrated XISF/FITS/TIFF masters. The folder is remembered and rescanned next time. Choose a target when multiple are found. Click a flowchart card to read its guidance, or use either checkbox to record completion. Progress is saved per target and workflow in PixInsight settings.
+Run `Script > Sam's Scripts > Workflow Navigator`. It scans open PixInsight images on launch and uses the active image to choose the target when several are found. Select a project folder to also scan stacked or integrated XISF/FITS/TIFF masters. The folder is remembered and rescanned next time. Check stages off in the compact list. Enable **Instructions** to read the selected stage, or **Setup** to change the stack folder, object type, SIMBAD lookup, or custom workflow library. Progress is saved per target and workflow in PixInsight settings.
 
 With **Identify with SIMBAD** enabled, the script reads a saved astrometric solution from one stack for the selected target. It prefers stacks already open and can read saved stacks from the selected folder. It sends the field coordinates and available object identifiers to [SIMBAD](https://simbad.cfa.harvard.edu/simbad/) and displays the match and its catalog type. The automatic workflow uses a confident catalog class together with the detected channels. Unsolved, unmatched, ambiguous, and offline fields fall back to filenames and channels.
 
@@ -40,9 +40,15 @@ The bundled guide text comes from the four Markdown workflows in `~/Desktop/pi_p
 
 LRGB starts with RGB and stretches RGB and L on separate branches. For broadband plus narrowband, the guide walks through linear continuum subtraction for each emission filter, a separate stretch for each line map, and a masked PixelMath blend into stretched RGB. When there is an L master, apply it to that RGB afterward using ChannelCombination in CIE L*a*b* mode with only L* enabled.
 
-Use **New custom** to create a flowchart and checklist. Give it a name, then add, remove, or reorder stages and enter their instructions. Use **Edit custom** to revise the selected template. **Export JSON** saves a shareable template file and **Import JSON** adds a copy to your local workflow library. Checkmarks are saved per target and template. Custom workflows can also be opened without any stacks loaded.
+In **Setup**, use **New custom** to create a checklist. Give it a name, then add, remove, or reorder stages and enter their instructions. Use **Edit custom** to revise the selected template. **Export JSON** saves a shareable template file and **Import JSON** adds a copy to your local workflow library. Checkmarks are saved per target and template. Custom workflows can also be opened without any stacks loaded.
 
-The target dropdown shows the target name with its channel combination. The line below it lists the detected channels and stack count. Use **Files** to see the original filenames. Recommended names include a target, channel, and stack marker, such as `M31_Ha_masterLight.xisf`. For files directly in the selected folder, a target and channel are sufficient.
+The **Channels** dropdown lists detected channels such as L, R, G, B, Ha and OIII. Choose a channel and click **Files** to see its source files. The summary shows the target with its standard combination, such as HaLRGB, and the number of stacks. To switch targets, activate an image for the other target before opening Navigator. Recommended names include a target, channel, and stack marker, such as `M31_Ha_masterLight.xisf`. For files directly in the selected folder, a target and channel are sufficient.
+
+### Checklist while processing
+
+Click **Pin to workspace**. Navigator closes and leaves a native PixInsight checklist view behind. Move it beside your images, leave it in the background, or minimize it to a workspace icon with PixInsight's image window controls. The pinned view stays available after the script ends.
+
+To update checkmarks, activate the checklist view and run **Workflow Navigator** again, or drag the blue **New Instance** triangle onto the workspace once to create an edit shortcut. Open that process icon for the compact checkbox editor. Close the editor to return to processing. The pinned view refreshes from the saved checkmarks.
 
 Workflow sequencing was cross-checked against the tool authors' current guidance: [BlurXTerminator](https://www.rc-astro.com/blurxterminator-technical-manual/) on linear data before denoising, with Correct Only before SPCC for broadband color; [StarXTerminator](https://www.rc-astro.com/starxterminator-usage-notes/) before GHS and with Unscreen off for linear star extraction; [NoiseXTerminator](https://www.rc-astro.com/noisexterminator-2-ai3-user-manual-pixinsight/) after deconvolution; and the [GHS authors' process documentation](https://www.ghsastro.co.uk/doc/tools/GeneralizedHyperbolicStretch/GeneralizedHyperbolicStretch.html) for controlled stretch passes. The source guides supply the per-target settings and mask/branch details. No fixed settings guarantee the best result for every dataset, so inspect each stage before marking it done.
 

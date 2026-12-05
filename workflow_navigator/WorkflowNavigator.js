@@ -1,12 +1,13 @@
 #include <pjsr/Sizer.jsh>
 #include <pjsr/DataType.jsh>
-#include <pjsr/TextAlign.jsh>
+#include <pjsr/UndoFlag.jsh>
 #include "guide_data.jsh"
 #include "astrometry.jsh"
 #include "custom_workflows.jsh"
+#include "workspace_checklist.jsh"
 
 #feature-id    Sam's Scripts > Workflow Navigator
-#feature-info  Interactive flowcharts and persistent checklists with stack detection, astrometric object identification, and manual workflow selection.
+#feature-info  Compact processing checklists with stack detection, manual workflow selection, and native workspace pins.
 
 /* Workflow Navigator: guidance and tracking only; it never processes images. */
 var WN_KEY = "WorkflowNavigator/v1/";
@@ -166,7 +167,7 @@ function wnScanOpen( out )
    for ( var i = 0; i < windows.length; ++i )
    {
       var w = windows[i];
-      if ( !w || w.isNull || !w.mainView || w.mainView.isNull ) continue;
+      if ( !w || w.isNull || !w.mainView || w.mainView.isNull || wnReadPin( w ) ) continue;
       var path = w.filePath || "", name = path ? wnBase( path ) : w.mainView.id;
       if ( !name || WN_IGNORE.test( name ) ) continue;
       var channels = wnExtractChannels( name );
@@ -422,15 +423,27 @@ function wnLoadProgress( key )
 }
 function wnShort( s, max ) { return s.length > max ? s.substr( 0, max - 1 ) + "..." : s; }
 
+function wnWorkspaceGroupIndex( groups, activeId, previousKey )
+{
+   var previous = 0;
+   for ( var i = 0; i < groups.length; ++i )
+   {
+      if ( groups[i].key == previousKey ) previous = i;
+      if ( activeId && groups[i].files.some( function( file )
+           { return file.window && file.window.mainView.id == activeId; } ) )
+         return i;
+   }
+   return previous;
+}
+
 function WorkflowNavigatorDialog()
 {
    this.__base__ = Dialog;
    this.__base__();
-   this.windowTitle = "Workflow Navigator";
+   this.windowTitle = "Workflow Checklist";
    this.groups = [];
    this.customWorkflows = wnLoadCustomLibrary();
    this.workspaceTarget = { target:"Custom workspace", key:"workspace/custom", channels:{}, type:"Unknown", files:[], placeholder:true };
-   this.chartBoxes = [];
    this.group = null;
    this.workflow = null;
    this.progress = {};
@@ -441,10 +454,11 @@ function WorkflowNavigatorDialog()
    this.targetInfo = new Label( this );
    this.targetInfo.useRichText = false;
 
-   this.directoryEdit = new Edit( this );
+   this.folderPanel = new Control( this );
+   this.directoryEdit = new Edit( this.folderPanel );
    this.directoryEdit.text = this.directory;
    this.directoryEdit.toolTip = "Optional project folder. Scans stacked/master-light/integration image filenames up to four levels deep.";
-   var browse = new PushButton( this ); browse.text = "Browse";
+   var browse = new PushButton( this.folderPanel ); browse.text = "Browse";
    browse.onClick = function()
    {
       var d = new GetDirectoryDialog;
@@ -452,25 +466,34 @@ function WorkflowNavigatorDialog()
       if ( this.dialog.directoryEdit.text ) d.directory = this.dialog.directoryEdit.text;
       if ( d.execute() ) { this.dialog.directoryEdit.text = d.directory; this.dialog.scan(); }
    };
-   var scan = new PushButton( this ); scan.text = "Rescan";
+   var scan = new PushButton( this.folderPanel ); scan.text = "Rescan";
    scan.onClick = function(){ this.dialog.scan(); };
-   var filesButton = new PushButton( this ); filesButton.text = "Files";
+   var filesButton = new PushButton( this.folderPanel ); filesButton.text = "Files";
    filesButton.onClick = function()
    {
-      if ( !this.dialog.group ) return;
-      var lines = [];
-      var files = this.dialog.group.files;
-      for ( var i = 0; i < files.length; ++i )
-         lines.push( (i + 1) + ". " + files[i].name + " [" + (files[i].channels || wnExtractChannels( files[i].name )).join( ", " ) + "]" );
-      new MessageBox( lines.join( "\n" ), "Detected source images" ).execute();
+      var group = this.dialog.group;
+      if ( !group ) return;
+      var lines = [], channel = this.dialog.channelsList[this.dialog.channelCombo.currentItem];
+      for ( var i = 0; i < group.files.length; ++i )
+      {
+         var file = group.files[i];
+         var channels = file.channels || wnExtractChannels( file.name );
+         if ( channel && channels.indexOf( channel ) < 0 ) continue;
+         lines.push( file.name + (channels.length ? " [" + channels.join( ", " ) + "]" : "") );
+      }
+      new MessageBox( lines.length ? lines.join( "\n" ) : "No files listed for this channel.", "Source files" ).execute();
    };
    var folderRow = new HorizontalSizer; folderRow.spacing = 5;
-   var folderLabel = new Label( this ); folderLabel.text = "Stack folder:";
+   var folderLabel = new Label( this.folderPanel ); folderLabel.text = "Stack folder:";
    folderRow.add( folderLabel ); folderRow.add( this.directoryEdit, 100 ); folderRow.add( browse ); folderRow.add( scan ); folderRow.add( filesButton );
+   this.folderPanel.sizer = folderRow;
 
-   this.targetCombo = new ComboBox( this ); this.targetCombo.minWidth = 280;
-   this.targetCombo.onItemSelected = function( index ){ this.dialog.chooseTarget( index ); };
-   this.typeCombo = new ComboBox( this );
+   this.channelCombo = new ComboBox( this );
+   this.channelCombo.minWidth = 94;
+   this.channelCombo.toolTip = "Detected channels for the active image. Choose a channel to filter the Files list.";
+   this.channelsList = [];
+   this.optionsPanel = new Control( this );
+   this.typeCombo = new ComboBox( this.optionsPanel );
    for ( var i = 0; i < WN_TYPES.length; ++i ) this.typeCombo.addItem( WN_TYPES[i] );
    this.typeCombo.onItemSelected = function(){ this.dialog.renderWorkflow(); };
    this.routeCombo = new ComboBox( this );
@@ -482,30 +505,29 @@ function WorkflowNavigatorDialog()
       dialog.setRoute( dialog.routes[index][0] );
    };
    this.workflowLabel = new Label( this );
-   var customNew = new PushButton( this ); customNew.text = "New custom";
+   var customNew = new PushButton( this.optionsPanel ); customNew.text = "New custom";
    customNew.onClick = function(){ this.dialog.editCustomWorkflow( false ); };
-   this.customEdit = new PushButton( this ); this.customEdit.text = "Edit custom";
+   this.customEdit = new PushButton( this.optionsPanel ); this.customEdit.text = "Edit custom";
    this.customEdit.onClick = function(){ this.dialog.editCustomWorkflow( true ); };
-   var customImport = new PushButton( this ); customImport.text = "Import JSON";
+   var customImport = new PushButton( this.optionsPanel ); customImport.text = "Import JSON";
    customImport.onClick = function(){ this.dialog.importCustomWorkflow(); };
-   this.customExport = new PushButton( this ); this.customExport.text = "Export JSON";
+   this.customExport = new PushButton( this.optionsPanel ); this.customExport.text = "Export JSON";
    this.customExport.onClick = function(){ this.dialog.exportCustomWorkflow(); };
    var customRow = new HorizontalSizer;
    customRow.spacing = 6;
-   customRow.add( this.workflowLabel, 100 );
+   customRow.addStretch();
    customRow.add( customNew );
    customRow.add( this.customEdit );
    customRow.add( customImport );
    customRow.add( this.customExport );
    var targetRow = new HorizontalSizer; targetRow.spacing = 7;
-   var targetLabel = new Label( this ); targetLabel.text = "Target:";
-   var typeLabel = new Label( this ); typeLabel.text = "Object:";
+   var channelLabel = new Label( this ); channelLabel.text = "Channels:";
+   var typeLabel = new Label( this.optionsPanel ); typeLabel.text = "Object:";
    var routeLabel = new Label( this ); routeLabel.text = "Workflow:";
-   targetRow.add( targetLabel ); targetRow.add( this.targetCombo );
-   targetRow.add( typeLabel ); targetRow.add( this.typeCombo );
+   targetRow.add( channelLabel ); targetRow.add( this.channelCombo );
    targetRow.add( routeLabel ); targetRow.add( this.routeCombo, 100 );
 
-   this.catalogCheck = new CheckBox( this );
+   this.catalogCheck = new CheckBox( this.optionsPanel );
    this.catalogCheck.text = "Identify with SIMBAD";
    this.catalogCheck.toolTip = "Use a saved astrometric solution. Sends sky coordinates and a possible object identifier to SIMBAD.";
    this.catalogCheck.checked = wnRead( "catalogEnabled" ) != "off";
@@ -513,46 +535,37 @@ function WorkflowNavigatorDialog()
    {
       wnWrite( "catalogEnabled", checked ? "on" : "off" );
       var dialog = this.dialog;
-      if ( dialog.group && !checked ) dialog.group.catalogKind = "";
+      if ( dialog.group && !checked )
+      {
+         dialog.group.catalogKind = "";
+         dialog.group.catalogName = "";
+      }
       dialog.renderWorkflow();
       dialog.queueCatalog();
    };
    this.catalogLabel = new Label( this );
    this.catalogLabel.useRichText = false;
-   var catalogRow = new HorizontalSizer; catalogRow.spacing = 8;
-   catalogRow.add( this.catalogCheck ); catalogRow.add( this.catalogLabel, 100 );
+   var optionsRow = new HorizontalSizer; optionsRow.spacing = 8;
+   optionsRow.add( this.catalogCheck ); optionsRow.addStretch();
+   optionsRow.add( typeLabel ); optionsRow.add( this.typeCombo );
+   this.optionsPanel.sizer = new VerticalSizer;
+   this.optionsPanel.sizer.spacing = 6;
+   this.optionsPanel.sizer.add( optionsRow );
+   this.optionsPanel.sizer.add( customRow );
    var owner = this;
    this.catalogTimer = new Timer;
    this.catalogTimer.interval = 0.1;
    this.catalogTimer.periodic = false;
    this.catalogTimer.onTimeout = function(){ owner.identifyTarget(); };
 
-   this.chart = new ScrollBox( this );
-   this.chart.setMinSize( 320, 325 );
-   this.chart.autoScroll = false;
-   this.chart.verticalTracking = true;
-   this.chart.hideScrollBars( true, false );
-   this.chart.onVerticalScrollPosUpdated = function(){ this.viewport.update(); };
-   this.chart.viewport.onMouseWheel = function( x, y, delta )
-   {
-      var chart = owner.chart;
-      chart.verticalScrollPosition = Math.max( 0, Math.min( chart.maxVerticalScrollPosition,
-         chart.verticalScrollPosition - (delta > 0 ? 1 : -1)*Math.max( 34, Math.round( Math.abs( delta )/2 )) ) );
-      return true;
-   };
-   this.chart.viewport.backgroundColor = 0xFF17212B;
-   this.chart.viewport.onPaint = function(){ owner.paintChart(); };
-   this.chart.viewport.onMousePress = function( x, y, button ) { return owner.clickChart( x, y, button ); };
-   this.chart.viewport.onResize = function(){ owner.updateChartRange(); };
    this.checklist = new TreeBox( this );
-   this.checklist.setMinSize( 330, 325 );
+   this.checklist.setMinSize( 360, 250 );
    this.checklist.numberOfColumns = 1;
-   this.checklist.headerVisible = true;
-   this.checklist.setHeaderText( 0, "Checklist — check each completed stage" );
+   this.checklist.headerVisible = false;
    this.checklist.onNodeClicked = function( node )
    {
       if ( !node ) return;
-      this.dialog.selectStep( node._wnIndex, true );
+      this.dialog.selectStep( node._wnIndex );
    };
    this.checklist.onNodeUpdated = function( node )
    {
@@ -560,22 +573,59 @@ function WorkflowNavigatorDialog()
       var step = this.dialog.workflow.steps[node._wnIndex];
       if ( !step ) return;
       this.dialog.progress[step.id] = node.checked;
-      this.dialog.saveProgress(); this.dialog.updateCount(); this.dialog.chart.viewport.update();
+      this.dialog.saveProgress(); this.dialog.updateCount();
    };
-   var center = new HorizontalSizer; center.spacing = 8;
-   center.add( this.chart, 55 ); center.add( this.checklist, 45 );
+   this.checklist.onCurrentNodeUpdated = this.checklist.onNodeClicked;
 
-   this.detailTitle = new Label( this ); this.detailTitle.text = "Select a stage for guidance";
    this.detail = new TextBox( this ); this.detail.readOnly = true;
-   this.detail.setMinHeight( 175 );
+   this.detail.setMinHeight( 112 );
+   this.detail.hide();
+   var instructions = new CheckBox( this ); instructions.text = "Instructions";
+   instructions.onCheck = function( checked ){ owner.detail.visible = checked; };
+   var setup = new CheckBox( this ); setup.text = "Setup";
+   setup.onCheck = function( checked )
+   {
+      owner.folderPanel.visible = checked;
+      owner.optionsPanel.visible = checked;
+   };
+   this.folderPanel.hide();
+   this.optionsPanel.hide();
    var close = new PushButton( this ); close.text = "Close";
    close.onClick = function(){ this.dialog.ok(); };
-   var foot = new HorizontalSizer; foot.addStretch(); foot.add( close );
-   this.sizer = new VerticalSizer; this.sizer.margin = 10; this.sizer.spacing = 7;
-   this.sizer.add( folderRow ); this.sizer.add( targetRow ); this.sizer.add( this.targetInfo ); this.sizer.add( catalogRow );
-   this.sizer.add( customRow ); this.sizer.add( this.status );
-   this.sizer.add( center, 100 ); this.sizer.add( this.detailTitle ); this.sizer.add( this.detail ); this.sizer.add( foot );
-   this.resize( 1090, 800 );
+   this.checklistIcon = new ToolButton( this );
+   this.checklistIcon.icon = this.scaledResource( ":/process-interface/new-instance.png" );
+   this.checklistIcon.setScaledFixedSize( 24, 24 );
+   this.checklistIcon.toolTip = "Drag to the PixInsight workspace to create a checklist process icon.";
+   this.checklistIcon.onMousePress = function( x, y, button )
+   {
+      if ( button == 1 ) this.dialog.createChecklistIcon();
+   };
+   this.pinChecklist = new PushButton( this );
+   this.pinChecklist.text = "Pin to workspace";
+   this.pinChecklist.toolTip = "Show a native checklist view and close this editor.";
+   this.pinChecklist.onClick = function(){ this.dialog.pinWorkspaceChecklist(); };
+   var foot = new HorizontalSizer;
+   foot.spacing = 6;
+   foot.add( this.checklistIcon );
+   foot.add( setup );
+   foot.add( instructions );
+   foot.addStretch();
+   foot.add( this.pinChecklist );
+   foot.add( close );
+   this.sizer = new VerticalSizer;
+   this.sizer.margin = 10;
+   this.sizer.spacing = 6;
+   this.sizer.add( targetRow );
+   this.sizer.add( this.targetInfo );
+   this.sizer.add( this.folderPanel );
+   this.sizer.add( this.optionsPanel );
+   this.sizer.add( this.catalogLabel );
+   this.sizer.add( this.workflowLabel );
+   this.sizer.add( this.status );
+   this.sizer.add( this.checklist, 100 );
+   this.sizer.add( this.detail );
+   this.sizer.add( foot );
+   this.resize( 485, 445 );
    this.scan();
 }
 WorkflowNavigatorDialog.prototype = new Dialog;
@@ -590,41 +640,15 @@ WorkflowNavigatorDialog.prototype.scan = function()
    }
    wnWrite( "directory", this.directory );
    var oldTarget = this.group ? this.group.key : "";
-   var active = ImageWindow.activeWindow, activeID = active && !active.isNull ? active.mainView.id : "";
-   this.restoringSelection = true;
+   var active = ImageWindow.activeWindow, activeId = active && !active.isNull ? active.mainView.id : "";
    this.groups = wnCollect( this.directory );
-   this.targetCombo.clear();
-   for ( var i = 0; i < this.groups.length; ++i )
-   {
-      var item = this.groups[i];
-      this.targetCombo.addItem( wnShort( item.target, 42 ) + "  [" + wnCombination( item.channels ) + "]" );
-   }
-   if ( !this.groups.length )
-   {
-      this.targetCombo.addItem( this.workspaceTarget.target );
-      this.targetCombo.currentItem = 0;
-      this.targetCombo.enabled = false;
-      this.restoringSelection = false;
-      this.chooseTarget( 0 );
-      return;
-   }
-   this.targetCombo.enabled = true;
-   var index = 0;
-   for ( i = 0; i < this.groups.length; ++i )
-   {
-      var group = this.groups[i];
-      if ( group.key == oldTarget || !oldTarget && activeID && group.files.some( function( file )
-           { return file.window && file.window.mainView.id == activeID; } ) )
-         index = i;
-   }
-   this.targetCombo.currentItem = index;
-   this.restoringSelection = false;
-   this.chooseTarget( index );
+   this.chooseTarget( wnWorkspaceGroupIndex( this.groups, activeId, oldTarget ) );
 };
 WorkflowNavigatorDialog.prototype.chooseTarget = function( index )
 {
    if ( this.restoringSelection || index < 0 || (this.groups.length && index >= this.groups.length) ) return;
    this.group = this.groups[index] || this.workspaceTarget;
+   this.refreshChannels();
    this.restoringSelection = true;
    this.typeCombo.currentItem = 0;
    this.restoringSelection = false;
@@ -632,6 +656,18 @@ WorkflowNavigatorDialog.prototype.chooseTarget = function( index )
    this.renderWorkflow();
    this.queueCatalog();
 };
+WorkflowNavigatorDialog.prototype.refreshChannels = function()
+{
+   var selected = this.channelsList[this.channelCombo.currentItem];
+   this.channelsList = wnChannelList( this.group.channels );
+   this.channelCombo.clear();
+   for ( var i = 0; i < this.channelsList.length; ++i )
+      this.channelCombo.addItem( this.channelsList[i] );
+   this.channelCombo.enabled = this.channelsList.length > 0;
+   if ( this.channelsList.length )
+      this.channelCombo.currentItem = Math.max( 0, this.channelsList.indexOf( selected ) );
+};
+
 WorkflowNavigatorDialog.prototype.queueCatalog = function()
 {
    this.catalogTimer.stop();
@@ -665,6 +701,7 @@ WorkflowNavigatorDialog.prototype.identifyTarget = function()
    this.catalogLabel.toolTip = fieldText;
    for ( var i = 0; i < field.channels.length; ++i )
       group.channels[field.channels[i]] = true;
+   this.refreshChannels();
    if ( !group.catalogResult )
    {
       try { group.catalogResult = wnLookupField( field, group.target ); }
@@ -686,7 +723,7 @@ WorkflowNavigatorDialog.prototype.identifyTarget = function()
       {
          group.catalogKind = candidate.kind;
          if ( group.target == "Untitled target" )
-            this.targetCombo.setItemText( this.targetCombo.currentItem, wnShort( candidate.name, 42 ) + "  [" + wnCombination( group.channels ) + "]" );
+            group.catalogName = candidate.name;
       }
       var description = candidate.description || candidate.kind;
       this.catalogLabel.text = wnShort( (result.ambiguous ? "Ambiguous field · possible match " : "SIMBAD · ")
@@ -814,16 +851,16 @@ WorkflowNavigatorDialog.prototype.renderWorkflow = function()
    {
       this.workflow = null;
       this.checklist.clear();
-      this.updateChartRange();
+      this.setWorkspaceChecklistEnabled( false );
       this.workflowLabel.text = "No workflow selected";
       this.targetInfo.text = "No source stacks";
       this.status.text = "Open stacked images, or create or import a custom workflow.";
-      this.detailTitle.text = "Stage instructions";
       this.detail.text = "";
       return;
    }
    else
       this.workflow = wnBuildWorkflow( this.group, type, route );
+   this.setWorkspaceChecklistEnabled( true );
    this.progressKey = wnProgressKey( this.group, this.workflow );
    this.progress = wnLoadProgress( this.progressKey );
    this.workflowLabel.text = (template ? "Custom · " : route == "auto" ? "" : "Manual · ") + this.workflow.family;
@@ -836,152 +873,89 @@ WorkflowNavigatorDialog.prototype.renderWorkflow = function()
       n.setText( 0, (i + 1) + ". " + s.title );
    }
    this.buildingChecklist = false;
-   this.updateChartRange();
-   this.chart.verticalScrollPosition = 0;
    this.selectStep( 0 );
    this.updateCount();
 };
+WorkflowNavigatorDialog.prototype.setWorkspaceChecklistEnabled = function( enabled )
+{
+   this.checklistIcon.enabled = enabled;
+   this.pinChecklist.enabled = enabled;
+};
+
+WorkflowNavigatorDialog.prototype.createChecklistIcon = function()
+{
+   if ( !this.workflow ) return;
+   var pin = wnChecklistPayload( this.group, this.workflow );
+   wnStorePin( pin );
+   Parameters.set( "wnPinnedKey", pin.key );
+   this.newInstance();
+};
+
+WorkflowNavigatorDialog.prototype.pinWorkspaceChecklist = function()
+{
+   if ( !this.workflow ) return;
+   try
+   {
+      var pin = wnChecklistPayload( this.group, this.workflow );
+      wnStorePin( pin );
+      this.pinOnExit = pin;
+      this.ok();
+   }
+   catch ( e ) { new MessageBox( String( e.message || e ), "Workspace checklist" ).execute(); }
+};
+
 WorkflowNavigatorDialog.prototype.saveProgress = function()
 {
    wnWrite( this.progressKey, JSON.stringify( this.progress ) );
-};
-function wnChartLines( font, title, maxWidth )
-{
-   var lines = [], remaining = title;
-   while ( remaining )
-   {
-      var length = remaining.length;
-      while ( length > 1 && font.width( remaining.slice( 0, length ) ) > maxWidth ) --length;
-      if ( length < remaining.length )
-      {
-         var space = remaining.lastIndexOf( " ", length );
-         if ( space > 0 ) length = space;
-      }
-      lines.push( remaining.slice( 0, length ) );
-      remaining = remaining.slice( length ).trim();
-   }
-   return lines;
-}
-
-WorkflowNavigatorDialog.prototype.updateChartRange = function()
-{
-   var v = this.chart.viewport, font = v.font, rows = this.workflow ? this.workflow.steps : [];
-   var y = 11, boxes = [];
-   for ( var i = 0; i < rows.length; ++i )
-   {
-      var x = rows[i].lane ? 40 : 14;
-      var lines = wnChartLines( font, (i + 1) + ". " + rows[i].title, Math.max( 80, v.width - x - 55 ) );
-      var width = 0;
-      for ( var j = 0; j < lines.length; ++j ) width = Math.max( width, font.width( lines[j] ) );
-      var h = lines.length*font.height + 12;
-      boxes.push( { x:x, y:y, width:width + 39, height:h, lines:lines } );
-      y += h + 14;
-   }
-   this.chartBoxes = boxes;
-   this.chart.setVerticalScrollRange( 0, Math.max( 0, y - v.height ) );
-   v.update();
+   if ( wnPinWindow( this.progressKey ) )
+      this.refreshPinOnExit = wnChecklistPayload( this.group, this.workflow );
 };
 
 WorkflowNavigatorDialog.prototype.updateCount = function()
 {
    var done = 0, s = this.workflow.steps;
    for ( var i = 0; i < s.length; ++i ) if ( this.progress[s[i].id] ) ++done;
-   var ch = wnChannelList( this.group.channels ).join( ", " );
    var count = this.group.files.length;
-   this.targetInfo.text = (ch ? "Channels   " + ch + "   ·   " : "") + count + (count == 1 ? " source stack" : " source stacks");
+   var label = this.group.catalogName || this.group.target;
+   this.targetInfo.text = this.group.placeholder ? "No source stacks" :
+      wnShort( label, 60 ) + "   [" + this.workflow.combo + "]   ·   " +
+      count + (count == 1 ? " source stack" : " source stacks");
    this.status.text = (this.group.placeholder ? "" : "Object   " + this.workflow.kind + "   ·   ") +
       done + "/" + s.length + " complete";
 };
-WorkflowNavigatorDialog.prototype.selectStep = function( index, reveal )
+WorkflowNavigatorDialog.prototype.selectStep = function( index )
 {
    if ( !this.workflow || index < 0 || index >= this.workflow.steps.length ) return;
-   this.selected = index;
-   var s = this.workflow.steps[index];
-   this.detailTitle.text = (index + 1) + ". " + s.title;
-   this.detail.text = s.detail;
-   var node = this.checklist.child( index );
-   if ( node )
-   {
-      this.checklist.currentNode = node;
-   }
-   var card = this.chartBoxes[index];
-   if ( reveal && card )
-   {
-      var top = this.chart.verticalScrollPosition, height = this.chart.viewport.height;
-      if ( card.y < top ) this.chart.verticalScrollPosition = Math.max( 0, card.y - 6 );
-      else if ( card.y + card.height > top + height )
-         this.chart.verticalScrollPosition = card.y + card.height - height + 6;
-   }
-   this.chart.viewport.update();
-};
-WorkflowNavigatorDialog.prototype.clickChart = function( x, y, button )
-{
-   if ( !this.workflow || button != 1 ) return false;
-   var chartY = y + this.chart.verticalScrollPosition;
-   for ( var i = 0; i < this.chartBoxes.length; ++i )
-   {
-      var card = this.chartBoxes[i];
-      if ( x < card.x || x > card.x + card.width || chartY < card.y || chartY > card.y + card.height )
-         continue;
-      this.selectStep( i );
-      if ( x < card.x + 24 )
-      {
-         var step = this.workflow.steps[i];
-         this.progress[step.id] = !this.progress[step.id];
-         this.checklist.child( i ).checked = !!this.progress[step.id];
-         this.saveProgress();
-         this.updateCount();
-         this.chart.viewport.update();
-      }
-      return true;
-   }
-   return false;
-};
-
-WorkflowNavigatorDialog.prototype.paintChart = function()
-{
-   var v = this.chart.viewport, g = new Graphics( v );
-   g.fillRect( 0, 0, v.width, v.height, new Brush( 0xFF17212B ) );
-   if ( !this.workflow ) { g.end(); return; }
-   var scroll = this.chart.verticalScrollPosition, font = v.font;
-   g.font = font;
-   for ( var i = 0; i < this.chartBoxes.length; ++i )
-   {
-      var card = this.chartBoxes[i], y = card.y - scroll;
-      if ( y + card.height < 0 || y > v.height + 14 ) continue;
-      var x = card.x, w = card.width;
-      if ( i > 0 )
-      {
-         var previous = this.chartBoxes[i - 1], start = previous.x + 16, end = x + 16;
-         g.pen = new Pen( 0xFF6F879A, 1 );
-         g.drawLine( start, y-14, start, y-8 );
-         g.drawLine( start, y-8, end, y-8 );
-         g.drawLine( end, y-8, end, y );
-         g.drawLine( end-3, y-4, end, y );
-         g.drawLine( end+3, y-4, end, y );
-      }
-      var done = !!this.progress[this.workflow.steps[i].id], chosen = i == this.selected;
-      g.fillRect( x, y, x+w, y+card.height, new Brush( chosen ? 0xFF2E5F80 : done ? 0xFF244B45 : 0xFF263746 ) );
-      g.pen = new Pen( chosen ? 0xFF75C8F2 : done ? 0xFF78CC9A : 0xFF496479, 1 );
-      g.drawRect( x, y, x+w, y+card.height );
-      g.pen = new Pen( 0xFFE8F1F6 );
-      var checkY = y + Math.round( (card.height - 10)/2 );
-      g.drawRect( x+8, checkY, x+18, checkY+10 );
-      if ( done )
-      {
-         g.drawLine( x+10, checkY+5, x+13, checkY+8 );
-         g.drawLine( x+13, checkY+8, x+17, checkY+2 );
-      }
-      for ( var j = 0; j < card.lines.length; ++j )
-         g.drawText( x+27, y+6+font.ascent+j*font.height, card.lines[j] );
-   }
-   g.end();
+   this.detail.text = this.workflow.steps[index].detail || "";
 };
 
 function main()
 {
-   var d = new WorkflowNavigatorDialog;
-   d.execute();
-   d.catalogTimer.stop();
+   try
+   {
+      var key = Parameters.has( "wnPinnedKey" ) ? Parameters.getString( "wnPinnedKey" ) : "";
+      if ( key )
+      {
+         var pin = wnLoadPinned( key );
+         if ( !pin ) throw new Error( "Open Workflow Navigator and pin the checklist again." );
+         wnEditPin( pin );
+         return;
+      }
+      var active = wnReadPin( ImageWindow.activeWindow );
+      if ( active )
+      {
+         wnEditPin( wnLoadPinned( active.key ) || active );
+         return;
+      }
+
+      var dialog = new WorkflowNavigatorDialog;
+      dialog.execute();
+      dialog.catalogTimer.stop();
+      if ( dialog.pinOnExit )
+         wnShowPin( dialog.pinOnExit, wnLoadProgress( dialog.pinOnExit.key ), true );
+      else if ( dialog.refreshPinOnExit )
+         wnShowPin( dialog.refreshPinOnExit, wnLoadProgress( dialog.refreshPinOnExit.key ), false );
+   }
+   catch ( e ) { new MessageBox( String( e.message || e ), "Workflow Checklist" ).execute(); }
 }
 main();

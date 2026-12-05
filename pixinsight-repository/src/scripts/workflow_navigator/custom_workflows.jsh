@@ -1,4 +1,4 @@
-/* Local text templates for the flowchart and checklist. */
+/* Local text templates for custom checklists. */
 var WN_CUSTOM_FORMAT = "WorkflowNavigator";
 var WN_STEP_LIMIT = 200;
 
@@ -87,8 +87,6 @@ function WNWorkflowEditor( template )
    this.titleEdit = new Edit( this );
    this.detailEdit = new TextBox( this );
    this.detailEdit.setMinSize( 400, 160 );
-   this.laneCheck = new CheckBox( this );
-   this.laneCheck.text = "Indent this stage in the flowchart";
    var titleLabel = new Label( this );
    titleLabel.text = "Stage title";
    var detailLabel = new Label( this );
@@ -99,7 +97,6 @@ function WNWorkflowEditor( template )
    editor.add( this.titleEdit );
    editor.add( detailLabel );
    editor.add( this.detailEdit, 100 );
-   editor.add( this.laneCheck );
 
    function button( label, handler )
    {
@@ -154,7 +151,6 @@ WNWorkflowEditor.prototype.captureStage = function()
    var step = this.steps[this.index];
    step.title = this.titleEdit.text;
    step.detail = this.detailEdit.text;
-   step.lane = this.laneCheck.checked ? 1 : 0;
    var node = this.stageList.child( this.index );
    if ( node ) node.setText( 0, (this.index + 1) + ". " + (step.title.trim() || "Untitled stage") );
 };
@@ -167,8 +163,7 @@ WNWorkflowEditor.prototype.selectStage = function( index )
    var step = this.steps[index];
    this.titleEdit.text = step ? step.title : "";
    this.detailEdit.text = step ? step.detail : "";
-   this.laneCheck.checked = !!step && step.lane == 1;
-   this.titleEdit.enabled = this.detailEdit.enabled = this.laneCheck.enabled = !!step;
+   this.titleEdit.enabled = this.detailEdit.enabled = !!step;
 };
 
 WNWorkflowEditor.prototype.rebuild = function( index )
@@ -184,7 +179,7 @@ WNWorkflowEditor.prototype.rebuild = function( index )
    this.index = -1;
    this.selectStage( index );
    if ( index >= 0 ) this.stageList.currentNode = this.stageList.child( index );
-   else this.titleEdit.enabled = this.detailEdit.enabled = this.laneCheck.enabled = false;
+   else this.titleEdit.enabled = this.detailEdit.enabled = false;
    this.rebuilding = false;
 };
 
