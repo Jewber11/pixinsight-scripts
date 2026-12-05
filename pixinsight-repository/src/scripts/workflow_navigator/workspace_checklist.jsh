@@ -4,6 +4,7 @@ var WN_PIN_PROPERTY = "WorkflowNavigator:Checklist";
 function wnChecklistPayload( group, workflow )
 {
    return { key:wnProgressKey( group, workflow ), title:workflow.family,
+      previousKeys:(group.legacyKeys || []).map( function( key ){ return wnProgressKey( { key:key }, workflow ); } ),
       target:group.placeholder ? "" : group.catalogName || group.target,
       combo:group.placeholder ? "" : workflow.combo,
       stages:workflow.steps.map( function( step )
@@ -64,9 +65,10 @@ function wnRenderPin( pin, progress )
       var step = pin.stages[i];
       var lines = wnPinTextLines( font, (i+1) + ". " + step.title, width - 48 );
       var rowHeight = lines.length*font.height + rowPad;
-      rows.push( { lines:lines, height:rowHeight, checked:progress[step.id] === true } );
+      var checked = wnStepChecked( progress, step.id );
+      rows.push( { lines:lines, height:rowHeight, checked:checked } );
       height += rowHeight;
-      if ( progress[step.id] === true ) ++done;
+      if ( checked ) ++done;
    }
    var bmp = new Bitmap( width, height );
    var graphics = new Graphics( bmp );
@@ -76,11 +78,11 @@ function wnRenderPin( pin, progress )
       graphics.fillRect( 0, 0, width, header, new Brush( 0xFF223649 ) );
       graphics.font = titleFont;
       graphics.pen = new Pen( 0xFFEFF6FC );
-      graphics.drawText( 14, font.height + 5, wnPinTextLines( titleFont, pin.title, width - 28 )[0] || "Checklist" );
+      graphics.drawText( 14, font.height + 5, wnPinTextLines( titleFont, pin.title || "Checklist", width - 28 )[0] );
       graphics.font = font;
       graphics.pen = new Pen( 0xFFB6CADE );
       var context = [pin.target, pin.combo].filter( Boolean ).join( "  ·  " );
-      graphics.drawText( 14, 2*font.height + 7, wnPinTextLines( font, context, width - 28 )[0] || "Workspace checklist" );
+      graphics.drawText( 14, 2*font.height + 7, wnPinTextLines( font, context || "Workspace checklist", width - 28 )[0] );
       graphics.drawText( 14, 3*font.height + 9, done + " / " + pin.stages.length + " complete" );
       graphics.drawText( 14, 4*font.height + 11, "Edit with the checklist icon or Workflow Navigator." );
       var y = header + 4;
@@ -114,6 +116,12 @@ function wnShowPin( pin, progress, reveal )
 {
    var previous = wnPinWindow( pin.key );
    if ( !previous && !reveal ) return null;
+   var snapshot = Object.assign( {}, pin, { checkedStages:pin.stages.filter( function( stage )
+   {
+      return wnStepChecked( progress, stage.id );
+   } ).map( function( stage ){ return stage.id; } ) } );
+   var data = JSON.stringify( snapshot );
+   if ( previous && !reveal && JSON.stringify( wnReadPin( previous ) ) == data ) return previous;
    var bitmap = wnRenderPin( pin, progress );
    var window = previous;
    if ( !window || window.mainView.image.width != bitmap.width || window.mainView.image.height != bitmap.height )
@@ -128,7 +136,7 @@ function wnShowPin( pin, progress, reveal )
       view.beginProcess( UndoFlag_NoSwapFile );
       try
       {
-         if ( !view.setPropertyValue( WN_PIN_PROPERTY, JSON.stringify( pin ) ) )
+         if ( !view.setPropertyValue( WN_PIN_PROPERTY, data ) )
             throw new Error( "Unable to attach checklist data to the workspace view." );
          view.image.blend( bitmap );
       }
@@ -177,14 +185,14 @@ function wnLoadPinned( key )
    return wnReadPin( wnPinWindow( key ) );
 }
 
-function WNPinnedChecklistDialog( pin )
+function WNPinnedChecklistDialog( pin, progress )
 {
    this.__base__ = Dialog;
    this.__base__();
    var owner = this;
    this.windowTitle = "Checklist";
    this.pin = pin;
-   this.progress = wnLoadProgress( pin.key );
+   this.progress = progress;
    this.titleLabel = new Label( this );
    this.titleLabel.text = wnShort( [pin.target, pin.combo].filter( Boolean ).join( "  ·  " ) || pin.title, 54 );
    this.count = new Label( this );
@@ -199,7 +207,7 @@ function WNPinnedChecklistDialog( pin )
       node._wnIndex = i;
       node.setText( 0, (i+1) + ". " + stage.title );
       node.checkable = true;
-      node.checked = this.progress[stage.id] === true;
+      node.checked = wnStepChecked( this.progress, stage.id );
    }
    this.items.onNodeUpdated = function( node )
    {
@@ -255,13 +263,16 @@ WNPinnedChecklistDialog.prototype = new Dialog;
 WNPinnedChecklistDialog.prototype.updateStatus = function()
 {
    var progress = this.progress;
-   var complete = this.pin.stages.filter( function( stage ){ return progress[stage.id] === true; } ).length;
+   var complete = this.pin.stages.filter( function( stage ){ return wnStepChecked( progress, stage.id ); } ).length;
    this.count.text = complete + " / " + this.pin.stages.length + " complete";
 };
 
 function wnEditPin( pin )
 {
-   var dialog = new WNPinnedChecklistDialog( pin );
+   var progress = wnLoadProgress( pin.key, "previousKeys" in pin ? pin.previousKeys : [] );
+   wnSyncProgress( pin, progress );
+   wnShowPin( pin, progress, false );
+   var dialog = new WNPinnedChecklistDialog( pin, progress );
    dialog.execute();
    if ( dialog.changed || dialog.showPin )
       wnShowPin( pin, dialog.progress, !!dialog.showPin );

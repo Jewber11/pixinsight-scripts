@@ -16,6 +16,15 @@ function wnSkyDistance( ra1, dec1, ra2, dec2 )
    return 2*Math.asin( Math.sqrt( Math.min( 1, Math.max( 0, a ) ) ) )/radians;
 }
 
+function wnObjectKeyword( window )
+{
+   var keywords = window.keywords || [];
+   for ( var i = 0; i < keywords.length; ++i )
+      if ( keywords[i].name.toUpperCase() == "OBJECT" )
+         return String( keywords[i].value ).trim().replace( /^'|'$/g, "" ).trim();
+   return "";
+}
+
 function wnReadField( window, file )
 {
    if ( !window.hasAstrometricSolution ) return null;
@@ -32,16 +41,8 @@ function wnReadField( window, file )
          radius = Math.max( radius, wnSkyDistance( ra, center.y, corners[i].x, corners[i].y ) );
    if ( radius <= 0 ) return null;
 
-   var objectName = "", keywords = window.keywords || [];
-   for ( i = 0; i < keywords.length; ++i )
-      if ( keywords[i].name.toUpperCase() == "OBJECT" )
-      {
-         objectName = String( keywords[i].value ).trim().replace( /^'|'$/g, "" ).trim();
-         break;
-      }
-
    var channels = file.channels || wnExtractChannels( file.name );
-   return { ra:ra, dec:center.y, radius:radius, file:file.name, objectName:objectName,
+   return { ra:ra, dec:center.y, radius:radius, file:file.name, objectName:wnObjectKeyword( window ),
             channels:channels.length ? channels : view.image.isColor ? ["OSC"] : [] };
 }
 

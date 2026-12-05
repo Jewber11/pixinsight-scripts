@@ -4,13 +4,15 @@ const vm = require('node:vm');
 const guide = fs.readFileSync('workflow_navigator/guide_data.jsh', 'utf8');
 const customs = fs.readFileSync('workflow_navigator/custom_workflows.jsh', 'utf8').split('function WNWorkflowEditor')[0];
 const astrometry = fs.readFileSync('workflow_navigator/astrometry.jsh', 'utf8');
-const workspace = fs.readFileSync('workflow_navigator/workspace_checklist.jsh', 'utf8')
-  .split('function WNPinnedChecklistDialog')[0];
+const workspace = fs.readFileSync('workflow_navigator/workspace_checklist.jsh', 'utf8');
+const history = fs.readFileSync('workflow_navigator/process_history.jsh', 'utf8');
 const script = fs.readFileSync('workflow_navigator/WorkflowNavigator.js', 'utf8')
   .split('function WorkflowNavigatorDialog()')[0]
   .split('\n').filter(line => !line.startsWith('#')).join('\n');
-const context = vm.createContext({ console });
-vm.runInContext(guide + '\n' + astrometry + '\n' + customs + '\n' + workspace + '\n' + script, context);
+const settings = new Map();
+const context = vm.createContext({ console, Dialog:function(){}, DataType_UCString:0,
+  Settings:{ read:key => settings.get(key), write:(key, type, value) => settings.set(key, value) } });
+vm.runInContext([guide, astrometry, customs, workspace, history, script].join('\n'), context);
 const evalIn = code => vm.runInContext(code, context);
 function workflow(names, objectType='Auto') {
   context._names = names;
@@ -71,6 +73,10 @@ checkOrder(['M31_HaRGB_stack.xisf'], ['color-3','ha-subtract','ha-stretch','colo
 checkOrder(['M42_HaOIIIRGB_stack.xisf'], ['color-3','ha-subtract','ha-stretch','oiii-subtract','oiii-stretch','nb-rgb-blend']);
 assert.equal(evalIn('wnTarget("NGC_7000_Ha_masterLight_EXPOSURE-300.00s_BIN-1_6248x4176_Gain-100_Offset-50.xisf")'), 'NGC 7000');
 assert.equal(evalIn('wnTarget("Sh_2-240_OIII_900s_2x2_9576x6388_stack.fits")'), 'Sh 2 240');
+assert.equal(evalIn('wnTarget("masterLight_BIN-1_6248x4176_EXPOSURE-300.00s_FILTER-Ha_mono_autocrop.xisf")'), '');
+assert.equal(evalIn('wnTarget("masterLight_BIN-1_6248x4176_EXPOSURE-300.00s_FILTER-NoFilter_RGB_autocrop.xisf")'), '');
+assert.equal(evalIn('wnTarget("M31_Ha_masterLight_mono_AutoCrop.xisf")'), 'M31');
+assert.equal(evalIn('wnTarget("masterLight_FILTER-Antlia-3nm-Ha_mono_OBJECT-NGC_7000_autocrop.xisf")'), 'NGC 7000');
 context.template = {format:'WorkflowNavigator',version:1,name:'Custom test',
   steps:[{id:'step-a',title:'Inspect',detail:'Use STF',lane:0},{id:'step-b',title:'Stretch',detail:'Use GHS',lane:1}]};
 assert.deepEqual(JSON.parse(JSON.stringify(evalIn('wnValidateCustom(JSON.parse(JSON.stringify(template)))'))), context.template);
@@ -151,4 +157,74 @@ context.ImageWindow.windows.push(context.pinView);
 assert.equal(evalIn('wnPinWindow("progress/m31/lrgb").mainView.id'), 'Checklist_m31');
 assert.equal(evalIn('wnCollect("").length'), 1, 'Pinned card must not become a source image');
 assert.equal(evalIn('wnReadPin(null)'), null);
-console.log('Workflow Navigator classifier and workflow tests passed.');
+
+function openView(id, path, isColor, current = [], initial = [], keywords = []) {
+  const processes = ids => ids.map(process => ({processId:() => process}));
+  return {isNull:false, filePath:path, keywords, mainView:{id, isNull:false, image:{isColor},
+    processing:processes(current), initialProcessing:processes(initial)}};
+}
+context.ImageWindow.windows = [
+  openView('Ha', '/work/masterLight_FILTER-Ha_mono_autocrop.xisf', false),
+  openView('OIII', '/work/masterLight_FILTER-OIII_mono_autocrop.xisf', false),
+  openView('SII', '/elsewhere/masterLight_FILTER-SII_mono_autocrop.xisf', false),
+  openView('RGB', '/named/masterLight_FILTER-NoFilter_RGB.xisf', true, [], [], [{name:'OBJECT', value:"'M 31'"}])
+];
+assert.equal(evalIn('wnCollect("").length'), 3);
+assert.equal(evalIn('wnCollect("").find(group => group.key == "unnamed//work/").target'), '');
+assert.equal(evalIn('wnChannelList(wnCollect("").find(group => group.key == "unnamed//work/").channels).join(", ")'), 'Ha, OIII');
+assert.equal(evalIn('wnCollect("").find(group => group.key == "m31").target'), 'M 31');
+
+context.ImageWindow.windows = [
+  openView('M31_L', '/work/M31_L_masterLight_mono_autocrop.xisf', false, ['GeneralizedHyperbolicStretch']),
+  openView('M31_RGB_clone', '', true, ['StarXTerminator'], ['SpectrophotometricColorCalibration']),
+  openView('M51_RGB', '', true, ['GeneralizedHyperbolicStretch', 'LocalHistogramEqualization'])
+];
+context.pin = evalIn('var g = wnCollect("").find(group => group.key == "m31"); wnChecklistPayload(g, wnBuildWorkflow(g, "Auto"))');
+assert.equal(context.pin.key, 'progress/m31/galaxylrgb');
+settings.set('WorkflowNavigator/v1/progress/m31monoautocrop/galaxylrgb', '{"galaxy-1":true,"galaxy-12":false}');
+assert.equal(evalIn('wnStepChecked(wnLoadProgress(pin.key, pin.previousKeys), "galaxy-1")'), true);
+assert.equal(evalIn('wnSyncProgress(pin, wnLoadProgress(pin.key, pin.previousKeys))'), true);
+assert.deepEqual(JSON.parse(settings.get('WorkflowNavigator/v1/' + context.pin.key)),
+  {'galaxy-1':true, 'galaxy-12':false, 'galaxy-9':true});
+assert.equal(evalIn('wnSyncProgress(pin, wnLoadProgress(pin.key))'), false);
+assert.equal(evalIn('wnStepChecked(wnLoadProgress(pin.key), "galaxy-15")'), false, 'Luminance is not the RGB stretch');
+assert.equal(evalIn('wnStepChecked(wnLoadProgress(pin.key), "galaxy-22")'), false, 'Other targets do not supply evidence');
+settings.set('WorkflowNavigator/v1/progress/damaged', 'null');
+assert.equal(evalIn('wnStepChecked(wnLoadProgress("progress/damaged"), "constructor")'), false);
+
+const imageRecord = new Map();
+context.Font = function(){ this.height = 12; this.ascent = 9; this.width = text => text.length * 7; };
+context.Bitmap = function(width, height){ this.width = width; this.height = height; };
+context.Brush = context.Pen = function(){};
+context.Graphics = function(){
+  this.fillRect = this.drawRect = this.drawLine = this.end = function(){};
+  this.drawText = (x, y, label) => imageRecord.set(y, label);
+};
+context.UndoFlag_NoSwapFile = 0;
+const openWindows = context.ImageWindow.windows;
+context.ImageWindow = function(width, height, n, bits, real, color, id) {
+  let property;
+  this.mainView = {id, isNull:false, image:{width, height, isColor:color, blend:() => {}},
+    setPropertyValue:(name, value) => { property = value; return true; }, propertyValue:() => property,
+    beginProcess:() => {}, endProcess:() => {}};
+  this.show = this.bringToFront = this.fitWindow = () => {};
+  openWindows.push(this);
+};
+context.ImageWindow.windows = openWindows;
+const card = evalIn('wnShowPin(pin, wnLoadProgress(pin.key), true)');
+assert.equal(imageRecord.get(45), '2 / ' + context.pin.stages.length + ' complete');
+assert.equal(evalIn('wnReadPin(wnPinWindow(pin.key)).checkedStages.includes("galaxy-9")'), true);
+assert.equal(evalIn('wnShowPin(pin, wnLoadProgress(pin.key), false)'), card);
+context.ImageWindow.windows.push(openView('M31_RGB_starless', '', true, ['GeneralizedHyperbolicStretch']));
+assert.equal(evalIn('var progress = wnLoadProgress(pin.key); wnSyncProgress(pin, progress); wnShowPin(pin, progress, false)'), card);
+assert.equal(imageRecord.get(45), '3 / ' + context.pin.stages.length + ' complete');
+assert.equal(evalIn('wnStepChecked(wnLoadProgress(pin.key), "galaxy-16")'), false, 'One stretch is not a second pass');
+
+context.customPin = {key:'progress/m31/custom-test', stages:[
+  {id:'step-first',title:'First GHS pass'}, {id:'step-second',title:'Second GHS pass'},
+  {id:'step-stars',title:'Run Star X Terminator'}, {id:'step-starnet',title:'Run StarNet'},
+  {id:'step-qc',title:'Final check'}
+]};
+assert.equal(evalIn('wnSyncProgress(customPin, wnLoadProgress(customPin.key))'), true);
+assert.deepEqual(JSON.parse(settings.get('WorkflowNavigator/v1/' + context.customPin.key)), {'step-stars':true});
+console.log('Workflow Navigator classifier, workflow, and checklist tests passed.');

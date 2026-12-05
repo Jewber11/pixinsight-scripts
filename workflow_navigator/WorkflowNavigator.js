@@ -5,6 +5,7 @@
 #include "astrometry.jsh"
 #include "custom_workflows.jsh"
 #include "workspace_checklist.jsh"
+#include "process_history.jsh"
 
 #feature-id    Sam's Scripts > Workflow Navigator
 #feature-info  Compact processing checklists with stack detection, manual workflow selection, and native workspace pins.
@@ -92,23 +93,26 @@ function wnExtractChannels( name )
    for ( j = 0; j < WN_CHANNELS.length; ++j ) if ( found[WN_CHANNELS[j]] ) result.push( WN_CHANNELS[j] );
    return result;
 }
-function wnTarget( name )
+function wnTarget( name, legacy )
 {
    var clean = wnBase( name )
       .replace( /(?:^|[ _.-])(?:exposure(?:time)?|exp)[ _=-]*\d+(?:[.,]\d+)?(?:ms|s(?:ec)?|m(?:in)?|h(?:r)?)?(?=$|[ _.-])/gi, "_" )
       .replace( /(?:^|[ _.-])\d+(?:[.,]\d+)?\s*(?:ms|sec(?:onds?)?|s|min(?:utes?)?|m|hrs?|h)(?=$|[ _.-])/gi, "_" )
       .replace( /(?:^|[ _.-])(?:bin(?:ning)?[ _=-]*\d+(?:[x×]\d+)?|\d+[x×]\d+(?:px)?|\d+frames?|[0-9]{4}-[0-9]{2}-[0-9]{2})(?=$|[ _.-])/gi, "_" )
       .replace( /(?:^|[ _.-])(?:gain|offset|temp|width|height|subs)[ _=-]*-?\d+(?:[.,]\d+)?(?:px|c)?(?=$|[ _.-])/gi, "_" );
+   if ( !legacy )
+      clean = clean.replace( /(?:^|_)FILTER-[^_]+(?=_|$)/gi, "_" );
    var tokens = wnTokens( clean ), parts = [], i, t, u;
    for ( i = 0; i < tokens.length; ++i )
    {
       t = tokens[i]; u = t.toUpperCase();
+      if ( !legacy && /^(MONO|MONOCHROME|AUTOCROP|AUTOCROPPED|NOFILTER|CFA|OBJECT|CLONE\d*)$/i.test( t ) ) continue;
       if ( wnChannel( t ) || /^(H|ALPHA|O|III|S|II|LRGB|SHO|HOO|HSO|HOS|ONESHOTCOLOR|ONECOLOR|MASTER|MASTERLIGHT|LIGHT|FILTER|INTEGRATION|INTEGRATED|STACK|STACKED|DRIZZLE|DRIZZLED|CROP|GRAD|BXT|NXT|SXT|SPCC|LINEAR|FINAL|CAL|REGISTERED|REGISTER|REJECTION|WEIGHT|STARS|STARLESS|DUALBAND|DUO|DB|EXTREME|ENHANCE|RAW|EDIT|EDITED|PROCESS|PROCESSED|V[0-9]+)$/i.test( t ) ) continue;
       if ( /^(HA|HALPHA)(OIII|O3)?(LRGB|RGB)$/.test( u ) || /^(OSC|RGB)(DUALBAND|DUO|DB)$/.test( u ) ) continue;
       if ( /^[0-9]+(S|SEC|M|MIN|H|HR|X)$/i.test( t ) || /^\d{6,}$/.test( t ) || /^(19|20)\d{2}$/.test( t ) && (i == 0 || !/^(NGC|IC|M|SH2)$/i.test( tokens[i-1] )) ) continue;
       parts.push( t );
    }
-   return parts.length ? parts.join( " " ) : "Untitled target";
+   return parts.join( " " ) || (legacy ? "Untitled target" : "");
 }
 function wnCanonical( s ) { return s.toLowerCase().replace( /[^a-z0-9]/g, "" ); }
 function wnTargetKey( s )
@@ -118,6 +122,21 @@ function wnTargetKey( s )
    if ( key == "m33" || key == "ngc598" || key == "triangulum" || key == "triangulumgalaxy" ) return "m33";
    if ( key == "m51" || key == "ngc5194" || key == "whirlpool" || key == "whirlpoolgalaxy" ) return "m51";
    return key;
+}
+function wnGroupKey( target, path )
+{
+   var folder = path.replace( /\\/g, "/" ).replace( /[^/]*$/, "" );
+   return wnTargetKey( target ) || "unnamed/" + folder;
+}
+function wnLegacyGroupKey( name, path )
+{
+   var target = wnTarget( name, true );
+   return wnTargetKey( target ) + (target == "Untitled target" ? "/" + (path || name) : "");
+}
+function wnImageTarget( window, name )
+{
+   var target = wnTarget( name );
+   return target || (window ? wnTarget( wnObjectKeyword( window ) ) : "");
 }
 function wnType( target, channels )
 {
@@ -157,7 +176,7 @@ function wnScanDirectory( dir, depth, out )
             wnScanDirectory( path, depth + 1, out );
       }
       else if ( wnIsStack( name ) || depth == 0 && WN_EXT.test( name ) && !WN_IGNORE.test( name ) && wnExtractChannels( name ).length > 0 )
-         out.push( { name:name, path:path, source:"file" } );
+         out.push( { name:name, path:path, source:"file", window:null } );
    } while ( f.next() );
    f.end();
 }
@@ -187,12 +206,15 @@ function wnCollect( directory )
       if ( f.path && seen[f.path] ) continue;
       if ( f.path ) seen[f.path] = true;
       ch = f.channels || wnExtractChannels( f.name );
-      target = wnTarget( f.name ); key = wnTargetKey( target );
-      if ( target == "Untitled target" )
-         key += "/" + (f.path || f.name);
-      if ( !groups[key] ) groups[key] = { target:target, key:key, channels:{}, files:[] };
-      groups[key].files.push( f );
-      for ( j = 0; j < ch.length; ++j ) groups[key].channels[ch[j]] = true;
+      target = wnImageTarget( f.window, f.name );
+      key = wnGroupKey( target, f.path );
+      if ( !groups[key] ) groups[key] = { target:target, key:key, channels:{}, files:[], legacyKeys:[] };
+      var group = groups[key], legacyKey = wnLegacyGroupKey( f.name, f.path );
+      group.files.push( f );
+      if ( legacyKey != key && (target || legacyKey.indexOf( "untitledtarget/" ) == 0) &&
+           group.legacyKeys.indexOf( legacyKey ) < 0 )
+         group.legacyKeys.push( legacyKey );
+      for ( j = 0; j < ch.length; ++j ) group.channels[ch[j]] = true;
    }
    var result = [];
    for ( key in groups )
@@ -200,7 +222,10 @@ function wnCollect( directory )
       groups[key].type = wnType( groups[key].target, wnChannelList( groups[key].channels ) );
       result.push( groups[key] );
    }
-   result.sort( function( a, b ){ return a.target.toLowerCase() < b.target.toLowerCase() ? -1 : 1; } );
+   result.sort( function( a, b )
+   {
+      return a.target.toLowerCase().localeCompare( b.target.toLowerCase() ) || a.key.localeCompare( b.key );
+   } );
    return result;
 }
 function wnChannelList( map )
@@ -415,12 +440,31 @@ function wnBuildWorkflow( group, objectType, route )
 }
 function wnProgressKey( group, workflow )
 {
-   return "progress/" + encodeURIComponent( group.key || wnTargetKey( group.target ) ) + "/" + (workflow.templateId || wnCanonical( workflow.family ));
+   return "progress/" + encodeURIComponent( group.key || wnGroupKey( group.target, "" ) ) + "/" + (workflow.templateId || wnCanonical( workflow.family ));
 }
-function wnLoadProgress( key )
+function wnLoadProgress( key, previousKeys )
 {
-   try { return JSON.parse( wnRead( key ) || "{}" ); } catch ( e ) { return {}; }
+   var progress = Object.create( null );
+   var keys = [key].concat( previousKeys || [] );
+   for ( var i = 0; i < keys.length; ++i )
+   {
+      try
+      {
+         var saved = JSON.parse( wnRead( keys[i] ) || "null" );
+         if ( !saved || typeof saved != "object" || Array.isArray( saved ) ) continue;
+         Object.keys( saved ).forEach( function( id )
+         {
+            if ( !wnHasProgress( progress, id ) && typeof saved[id] == "boolean" )
+               progress[id] = saved[id];
+         } );
+         if ( i === 0 ) break;
+      }
+      catch ( e ) {}
+   }
+   return progress;
 }
+function wnHasProgress( progress, id ) { return Object.prototype.hasOwnProperty.call( progress, id ); }
+function wnStepChecked( progress, id ) { return wnHasProgress( progress, id ) && progress[id] === true; }
 function wnShort( s, max ) { return s.length > max ? s.substr( 0, max - 1 ) + "..." : s; }
 
 function wnWorkspaceGroupIndex( groups, activeId, previousKey )
@@ -473,25 +517,22 @@ function WorkflowNavigatorDialog()
    {
       var group = this.dialog.group;
       if ( !group ) return;
-      var lines = [], channel = this.dialog.channelsList[this.dialog.channelCombo.currentItem];
+      var lines = [];
       for ( var i = 0; i < group.files.length; ++i )
       {
          var file = group.files[i];
          var channels = file.channels || wnExtractChannels( file.name );
-         if ( channel && channels.indexOf( channel ) < 0 ) continue;
          lines.push( file.name + (channels.length ? " [" + channels.join( ", " ) + "]" : "") );
       }
-      new MessageBox( lines.length ? lines.join( "\n" ) : "No files listed for this channel.", "Source files" ).execute();
+      new MessageBox( lines.length ? lines.join( "\n" ) : "No source stacks.", "Source files" ).execute();
    };
    var folderRow = new HorizontalSizer; folderRow.spacing = 5;
    var folderLabel = new Label( this.folderPanel ); folderLabel.text = "Stack folder:";
    folderRow.add( folderLabel ); folderRow.add( this.directoryEdit, 100 ); folderRow.add( browse ); folderRow.add( scan ); folderRow.add( filesButton );
    this.folderPanel.sizer = folderRow;
 
-   this.channelCombo = new ComboBox( this );
-   this.channelCombo.minWidth = 94;
-   this.channelCombo.toolTip = "Detected channels for the active image. Choose a channel to filter the Files list.";
-   this.channelsList = [];
+   this.channelsLabel = new Label( this );
+   this.channelsLabel.toolTip = "Detected channels for the selected target.";
    this.optionsPanel = new Control( this );
    this.typeCombo = new ComboBox( this.optionsPanel );
    for ( var i = 0; i < WN_TYPES.length; ++i ) this.typeCombo.addItem( WN_TYPES[i] );
@@ -521,11 +562,10 @@ function WorkflowNavigatorDialog()
    customRow.add( customImport );
    customRow.add( this.customExport );
    var targetRow = new HorizontalSizer; targetRow.spacing = 7;
-   var channelLabel = new Label( this ); channelLabel.text = "Channels:";
    var typeLabel = new Label( this.optionsPanel ); typeLabel.text = "Object:";
    var routeLabel = new Label( this ); routeLabel.text = "Workflow:";
-   targetRow.add( channelLabel ); targetRow.add( this.channelCombo );
    targetRow.add( routeLabel ); targetRow.add( this.routeCombo, 100 );
+   targetRow.add( this.channelsLabel );
 
    this.catalogCheck = new CheckBox( this.optionsPanel );
    this.catalogCheck.text = "Identify with SIMBAD";
@@ -652,20 +692,17 @@ WorkflowNavigatorDialog.prototype.chooseTarget = function( index )
    this.restoringSelection = true;
    this.typeCombo.currentItem = 0;
    this.restoringSelection = false;
-   this.refreshRoutes( wnRead( "route/" + encodeURIComponent( this.group.key ) ) );
+   var selectedRoute = wnRead( "route/" + encodeURIComponent( this.group.key ) );
+   var legacyKeys = this.group.legacyKeys || [];
+   for ( var i = 0; !selectedRoute && i < legacyKeys.length; ++i )
+      selectedRoute = wnRead( "route/" + encodeURIComponent( legacyKeys[i] ) );
+   this.refreshRoutes( selectedRoute );
    this.renderWorkflow();
    this.queueCatalog();
 };
 WorkflowNavigatorDialog.prototype.refreshChannels = function()
 {
-   var selected = this.channelsList[this.channelCombo.currentItem];
-   this.channelsList = wnChannelList( this.group.channels );
-   this.channelCombo.clear();
-   for ( var i = 0; i < this.channelsList.length; ++i )
-      this.channelCombo.addItem( this.channelsList[i] );
-   this.channelCombo.enabled = this.channelsList.length > 0;
-   if ( this.channelsList.length )
-      this.channelCombo.currentItem = Math.max( 0, this.channelsList.indexOf( selected ) );
+   this.channelsLabel.text = wnChannelList( this.group.channels ).join( "  " );
 };
 
 WorkflowNavigatorDialog.prototype.queueCatalog = function()
@@ -722,7 +759,7 @@ WorkflowNavigatorDialog.prototype.identifyTarget = function()
       if ( !result.ambiguous )
       {
          group.catalogKind = candidate.kind;
-         if ( group.target == "Untitled target" )
+         if ( !group.target )
             group.catalogName = candidate.name;
       }
       var description = candidate.description || candidate.kind;
@@ -862,14 +899,17 @@ WorkflowNavigatorDialog.prototype.renderWorkflow = function()
       this.workflow = wnBuildWorkflow( this.group, type, route );
    this.setWorkspaceChecklistEnabled( true );
    this.progressKey = wnProgressKey( this.group, this.workflow );
-   this.progress = wnLoadProgress( this.progressKey );
+   var pin = wnChecklistPayload( this.group, this.workflow );
+   this.progress = wnLoadProgress( this.progressKey, pin.previousKeys );
+   wnSyncProgress( pin, this.progress );
+   wnShowPin( pin, this.progress, false );
    this.workflowLabel.text = (template ? "Custom · " : route == "auto" ? "" : "Manual · ") + this.workflow.family;
    this.buildingChecklist = true;
    this.checklist.clear();
    for ( var i = 0; i < this.workflow.steps.length; ++i )
    {
       var s = this.workflow.steps[i], n = new TreeBoxNode( this.checklist );
-      n._wnIndex = i; n.checkable = true; n.checked = !!this.progress[s.id];
+      n._wnIndex = i; n.checkable = true; n.checked = wnStepChecked( this.progress, s.id );
       n.setText( 0, (i + 1) + ". " + s.title );
    }
    this.buildingChecklist = false;
@@ -914,12 +954,12 @@ WorkflowNavigatorDialog.prototype.saveProgress = function()
 WorkflowNavigatorDialog.prototype.updateCount = function()
 {
    var done = 0, s = this.workflow.steps;
-   for ( var i = 0; i < s.length; ++i ) if ( this.progress[s[i].id] ) ++done;
+   for ( var i = 0; i < s.length; ++i ) if ( wnStepChecked( this.progress, s[i].id ) ) ++done;
    var count = this.group.files.length;
    var label = this.group.catalogName || this.group.target;
    this.targetInfo.text = this.group.placeholder ? "No source stacks" :
-      wnShort( label, 60 ) + "   [" + this.workflow.combo + "]   ·   " +
-      count + (count == 1 ? " source stack" : " source stacks");
+      (label ? wnShort( label, 60 ) + "   " : "") + "[" + this.workflow.combo + "]   ·   " + count +
+      (count == 1 ? " source stack" : " source stacks");
    this.status.text = (this.group.placeholder ? "" : "Object   " + this.workflow.kind + "   ·   ") +
       done + "/" + s.length + " complete";
 };
@@ -952,9 +992,9 @@ function main()
       dialog.execute();
       dialog.catalogTimer.stop();
       if ( dialog.pinOnExit )
-         wnShowPin( dialog.pinOnExit, wnLoadProgress( dialog.pinOnExit.key ), true );
+         wnShowPin( dialog.pinOnExit, wnLoadProgress( dialog.pinOnExit.key, dialog.pinOnExit.previousKeys ), true );
       else if ( dialog.refreshPinOnExit )
-         wnShowPin( dialog.refreshPinOnExit, wnLoadProgress( dialog.refreshPinOnExit.key ), false );
+         wnShowPin( dialog.refreshPinOnExit, wnLoadProgress( dialog.refreshPinOnExit.key, dialog.refreshPinOnExit.previousKeys ), false );
    }
    catch ( e ) { new MessageBox( String( e.message || e ), "Workflow Checklist" ).execute(); }
 }
